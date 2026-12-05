@@ -1,0 +1,23 @@
+schema: spec-driven
+
+# Project context
+context: |
+  Tech stack: Raspberry PiC++
+  We use conventional commits
+  Domain: e-commerce platform
+
+# Per-artifact rules (optional)
+rules:
+  proposal:
+    - Keep proposals under 500 words
+    - Always include a "Non-goals" section
+  design:
+    - Include a "Trade-offs" section
+    - Include a "Security considerations" section
+    - Use diagrams to illustrate complex flows and write them using Mermaid syntax
+  tasks:
+    - Break task groups into chunks of max 10 minutes
+  development:
+    - Use a consistent code style and follow the project's coding guidelines
+    - Write unit tests for all new features and bug fixes
+    - Ensure code coverage is above 80%

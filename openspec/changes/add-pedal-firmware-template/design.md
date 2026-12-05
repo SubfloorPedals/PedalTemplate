@@ -1,0 +1,380 @@
+## Context
+
+The repository holds requirements only ([docs/dev/requirements.md](../../../docs/dev/requirements.md)); there is no code yet. This change defines the firmware template that every future pedal effect will start from.
+
+Target and constraints:
+
+- **Hardware.** Raspberry Pi Zero 2 WH (BCM2710A1, 4× Cortex-A53, 512 MB RAM) with a Raspberry Pi Codec Zero HAT (Dialog DA7213 codec on I2C address 0x1A, audio over I2S). There is one USB data port, a DPDT signal relay for true bypass and a momentary footswitch. Optional parts: rotary encoders, potentiometers read through an MCP3008 ADC on SPI0, and a display. An external high-impedance input buffer (op-amp or JFET, about 1 MΩ) sits in front of the Codec Zero's line-level AUX input, so the firmware assumes line level throughout. Each effect chooses its own pin assignment (D8).
+- **Software.** Bare metal on Circle, AArch64 build (`RASPPI = 3`, which covers the Zero 2 W). No Linux.
+- **Boot ROM limits.** The BCM2710 boot ROM and GPU firmware read only the first FAT partition of an MBR-partitioned card and load `kernel8.img` from it. That is why a chainloading bootloader is needed to get A/B slots.
+- **Circle facts the design relies on** (checked against Circle sources):
+  - `EnableChainBoot()` copies an image to the kernel load address and jumps to it, and asserts when built with `ARM_ALLOW_MULTI_CORE`.
+  - `KERNEL_MAX_SIZE` defaults to 2 MiB.
+  - `CBcmWatchdog` allows at most 15 s.
+  - USB gadget drivers exist for serial CDC, MSD and MIDI. There is no OTG: the port works in gadget mode or host mode, not both.
+  - Sound controllers exist only for PCM512x and WM8960, not for DA7213.
+  - The display addon provides drivers for SSD1306/1309, ST7789, ILI9341 and HD44780.
+- **Glaze** needs C++23 (GCC 13+), which Circle's recommended GCC 14 toolchain meets, and a hosted standard library. Circle alone has none, so the template builds on **circle-stdlib** (Circle plus newlib plus libstdc++).
+
+Stakeholders: effect authors, who want to touch as little framework code as possible, and players, who need a pedal that never cuts the signal and survives power loss on stage.
+
+## Goals / Non-Goals
+
+**Goals:**
+- A bootloader and an A/B update scheme where no single power loss can brick the pedal.
+- A framework that owns hardware, storage, USB, bypass and the audio loop, so that an effect is one class, one settings struct and a control list.
+- Host-testable core logic covering boot state, settings envelope, framing, update state machine and input decoding, with at least 80% line coverage.
+- Signal passes in bypass whenever the firmware is not actively and correctly processing audio.
+
+**Non-Goals:**
+- See the proposal's Non-goals: the companion app, real effects, signed images, wireless or MIDI, a specific display UI, and PCB design.
+- Running more than one effect per firmware, or switching effects at runtime.
+- Using the USB port as a host for other devices (gadget mode only).
+
+## Decisions
+
+### D1. Repository layout and build
+
+```
+bootloader/          Circle app → kernel8.img (single core)
+framework/           Circle-dependent framework, linked into app.bin
+  audio/             I2S stream, DA7213 controller, audio core loop
+  io/                relay, footswitch, status LED, controls, MCP3008 driver
+  storage/           FatFs volumes, write policy, settings store, presets, logger
+  usb/               CDC gadget link
+  update/            update session, trial confirmation
+  display/           display service (compiled only if requested)
+core/                Circle-free C++ (host-testable): crc32, sha256, cobs, frame codec,
+                     boot-state codec + selection, settings envelope, update state machine,
+                     debounce, quadrature decoder, pot filter and pickup, write-policy rules
+effects/passthrough/ default effect
+tests/               host unit tests (CMake + doctest), coverage via gcov/llvm-cov
+tools/mkimage/       SD card image builder
+external/            circle-stdlib (submodule, pins Circle), glaze (submodule)
+```
+
+The target build uses Circle's Makefile system, driven by a top-level Makefile: `make bootloader`, `make app EFFECT=passthrough`, `make image`. Host tests use CMake, because the `core/` code has no Circle dependency.
+
+- *Alternative: a single CMake build for target and host.* Rejected for now. Circle and circle-stdlib are built with their own Makefiles, and wrapping them adds friction without benefit.
+- `core/` parts used by the bootloader (crc32, boot-state codec) stay freestanding: fixed-width integer headers only, no allocation.
+
+### D2. Boot-state location: FAT32 reserved region of partition 1
+
+Partition sizes are fixed at 64 / 64 / 64 / 256 MiB, for a card image of about 452 MiB. Partition 4 is never grown: 256 MiB is far more than settings, presets and rotated logs need, a small image flashes quickly, and resizing a partition from the firmware would be a risky write outside partition 4.
+
+Partition 1 is formatted with an enlarged reserved-sector count (16384 sectors = 8 MiB). The two boot-state copies sit at partition-relative sectors 2048 (1 MiB) and 10240 (5 MiB). These sectors lie inside the partition, as required, but outside every FAT structure: the boot sector, FSInfo and their backups use sectors 0, 1, 6 and 7. FAT code never reads or writes them, and a file write can never land there.
+
+The 4 MiB distance puts the copies in different SD allocation units. A power loss during a write to one copy then cannot corrupt the other through the card's internal flash management.
+
+- *Alternative: the gap between the MBR and partition 1.* Simpler addressing, but it lies outside partition 1, which the requirements put the boot state in, and partitioning tools sometimes overwrite it.
+- *Alternative: a file on partition 1.* Rejected by the requirements: a torn FAT write can damage the file system the GPU firmware needs.
+
+### D3. Boot-state record and update protocol
+
+The record is a fixed 64-byte little-endian struct, padded to a full sector:
+
+| Field | Type | Notes |
+|---|---|---|
+| magic | u32 | `'PDBS'` |
+| format | u16 | 1 |
+| reserved | u16 | |
+| sequence | u32 | +1 on every write |
+| active_slot | u8 | 0 = A, 1 = B |
+| previous_slot | u8 | rollback target |
+| trial | u8 | 1 = unconfirmed |
+| attempts_left | u8 | trial boots left |
+| slot[2].size | u32 ×2 | `app.bin` size |
+| slot[2].crc32 | u32 ×2 | `app.bin` CRC32 |
+| slot[2].version | u32 ×2 | packed semantic version, informational |
+| crc32 | u32 | over all bytes before it |
+
+Write rule: always write the copy that is *not* the newest valid one. A torn write therefore damages only the copy that was already stale. Selection picks the valid copy with the highest sequence. Sequence wrap-around is handled with serial-number arithmetic: `(int32_t)(a - b) > 0`.
+
+The image CRC lives in the boot state rather than in a header or a sidecar file. Partitions 2 and 3 then hold nothing but `app.bin`, and the bootloader needs no extra file parsing.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Confirmed: factory image
+    Confirmed --> Trial: update verified\n(active=new, previous=old,\ntrial=1, attempts=3)
+    Trial --> Trial: bootloader boots new slot\n(attempts−1, watchdog armed)
+    Trial --> Confirmed: app healthy ≥10 s\n(trial=0)
+    Trial --> RolledBack: attempts == 0 at boot
+    RolledBack --> Confirmed: bootloader sets\nactive=previous, trial=0
+```
+
+### D4. Bootloader flow
+
+The bootloader is single-core, as `EnableChainBoot` requires, and uses Circle's EMMC driver and FatFs read-only. It loads the image into heap memory and chainloads it.
+
+```mermaid
+flowchart TD
+    A[GPU firmware loads kernel8.img] --> B[Read boot-state copies 0 and 1]
+    B --> C{Any valid copy?}
+    C -- no --> D[Order: A then B, accept any image ≤ KERNEL_MAX_SIZE]
+    C -- yes --> E{trial set?}
+    E -- no --> F[Order: active, then previous]
+    E -- yes --> G{attempts_left > 0?}
+    G -- yes --> H[Write record attempts−1 to stale copy, start watchdog 15 s] --> F
+    G -- no --> I[Write record active=previous, trial=0] --> F
+    D --> J
+    F --> J[Mount slot, read app.bin]
+    J --> K{size and CRC32 match record?}
+    K -- yes --> L[EnableChainBoot → start app]
+    K -- no --> M{other slot left to try?}
+    M -- yes --> J
+    M -- no --> N[Halt: report on UART, no GPIO touched]
+```
+
+Rule: the bootloader configures no GPIO except its UART pins. Pin assignments belong to the effect (D8), so the bootloader cannot know them. The relay stays in bypass during boot through the reset pull-down on BCM GPIO 9–27 and the external pull-down (D12). Every decision and error goes to the UART.
+
+### D5. Update session and trial confirmation
+
+The update runs on core 0. Its state machine lives in `core/` (host-tested), and the I/O is behind interfaces. Write permissions come from a central `WritePolicy` (D9).
+
+```mermaid
+sequenceDiagram
+    participant H as Companion app
+    participant P as Pedal (core 0)
+    participant SD as SD card
+    H->>P: update.begin(size, sha256, version)
+    P->>P: check size ≤ KERNEL_MAX_SIZE, force bypass, policy=Update
+    P-->>H: ok(slot=B)
+    loop chunks (≤ 4 KiB)
+        H->>P: update.chunk(offset, data)
+        P->>SD: write app.bin on partition 3
+        P-->>H: ok(next_offset)
+    end
+    H->>P: update.commit
+    P->>SD: f_sync, close, read back app.bin
+    P->>P: SHA-256 == expected? compute CRC32
+    P->>SD: write boot-state copy (active=B, trial=1, attempts=3)
+    P-->>H: ok(reboot pending)
+    P->>P: flush settings/logs, reboot
+    Note over P: bootloader boots B on trial
+    P->>P: startup ok + 10 s audio without fault
+    P->>SD: write boot-state copy (trial=0), policy=Normal
+```
+
+SHA-256 checks the transfer end to end, including the read-back. CRC32 is what the bootloader checks on every boot, because it is cheap. While a trial is pending, the new firmware does not save settings under a newer effect schema version. That way a rollback still finds settings the old firmware wrote.
+
+### D6. Framework startup and multi-core split
+
+```mermaid
+sequenceDiagram
+    participant C0 as Core 0 (system)
+    participant C1 as Core 1 (audio)
+    participant FX as Effect
+    C0->>C0: Circle core init (IRQ, timer, logger to RAM)
+    C0->>C0: relay GPIO from Effect::kHardware = low (bypass), watchdog service
+    C0->>C0: EMMC, mount partition 4, load settings
+    C0->>FX: construct, receive settings (before Init)
+    C0->>C0: I2C, DA7213 config, I2S start
+    C0->>C0: controls, optional display
+    C0->>FX: Init(settings, context)
+    C0->>C1: start audio loop
+    loop every block
+        C1->>C1: read input block from I2S queue
+        C1->>FX: Process(block, controls)
+        C1->>C1: write output block to I2S queue
+    end
+    C0->>C0: USB link, restore bypass state (mute ramp)
+    C0->>C0: main loop: USB, settings writer, logger, update, watchdog
+```
+
+- Core 0 runs Circle services, USB, storage, update and watchdog. Core 1 runs only the audio loop. Core 2 runs display rendering, if a display is present. Core 3 is left free for effects that need more DSP; the API for using it is deferred.
+- The audio loop uses Circle's sound queue API: input through the read queue, output through the write queue, depth 2 blocks. Defaults: 48 kHz, 64 frames per block (about 1.3 ms), tunable at build time. Samples are converted between the codec's integer format and float at the effect boundary.
+- *Alternative: process inside the I2S DMA interrupt on core 0.* Lowest latency, but USB and SD interrupts on the same core would cause dropouts. Rejected.
+
+### D7. DA7213 sound controller
+
+The framework adds a `CDA7213SoundController` that configures the codec over I2C: power-up, PLL, digital audio interface format, routing of line input to ADC and DAC to line output, volumes, and a mute control used for click suppression. The I2S device is created without automatic controller probing. This matters because the WM8960 also sits at I2C address 0x1A, so a probe could write WM8960 registers to the DA7213.
+
+The register sequence is derived from the DA7213 datasheet and cross-checked against Raspberry Pi's Codec Zero configuration. Clock roles (Pi as I2S master with the DA7213 PLL locked to BCLK, or the reverse) are settled in a spike task before the driver is finished.
+
+### D8. Effect API
+
+```cpp
+namespace pedal {
+
+struct AudioBlock {                       // 32-bit float, -1.0..1.0
+    const float* in[2];
+    float*       out[2];
+    std::size_t  frames;
+};
+
+struct Hardware {                         // compile-time pin assignment, one per effect
+    Gpio relay;                           // must be BCM 9..27 (pull-down at reset)
+    Gpio footswitch;
+    std::optional<Gpio> statusLed;
+    std::array<Control, kMaxControls> controls; std::size_t controlCount;
+    std::optional<Mcp3008Bus> adc;        // SPI0 + chip select, needed for potentiometers
+    std::optional<DisplayConfig> display; // default: none
+};
+
+template <typename TSettings>             // aggregate struct, reflected by Glaze
+class Effect : public EffectBase {
+public:
+    using Settings = TSettings;           // must expose `static constexpr unsigned schema`
+    // Each derived effect defines: static constexpr Hardware kHardware{...};
+    virtual void Init(const Settings&, const EffectContext&) = 0;     // core 0, may allocate
+    virtual void OnSettings(const Settings&) noexcept {}              // core 1, block boundary
+    virtual void Process(AudioBlock&, const ControlValues&) noexcept = 0;  // core 1
+    virtual void Render(Canvas&) {}                                    // core 2
+    virtual bool Migrate(unsigned fromSchema, std::string& effectJson) { return fromSchema == Settings::schema; }
+};
+
+}  // namespace pedal
+
+PEDAL_REGISTER_EFFECT(PassthroughEffect);  // exactly one per build; a second definition fails to link;
+                                           // also runs static_assert(ValidateHardware(PassthroughEffect::kHardware))
+```
+
+- **Pin assignment** is part of the effect, as a `static constexpr Hardware kHardware`. The framework reads it through the registered type without constructing the effect, so the relay pin is driven low as the very first startup step. A `consteval` validator, triggered by `PEDAL_REGISTER_EFFECT`, fails the build when:
+  - a pin is used twice;
+  - a pin collides with the Codec Zero (I2C1 GPIO 2/3, I2S GPIO 18–21, its onboard button and LED pins from the schematic);
+  - the relay is outside GPIO 9–27;
+  - a GPIO overlaps SPI0 (GPIO 7–11) while an MCP3008 or an SPI display is declared.
+
+  Negative compile tests (CMake `try_compile`) check that each rule fires. The passthrough effect ships a default assignment that authors copy and adapt.
+
+- **Settings serialization** uses a type-erased `SettingsCodec` that the `Effect<T>` base builds from `glz::read`/`glz::write` for `T`. The effect writes no serialization code; field names, renames and enums go in `glz::meta` only when the defaults do not fit. Read options: `error_on_unknown_keys = false` (Glaze defaults to `true`). Missing keys keep their defaults, which is Glaze's default behavior.
+- **Live settings** use a triple buffer. Core 0 deserializes into a free `Settings` instance and publishes it with an atomic index. Core 1 picks it up at the next block boundary and calls `OnSettings` with a reference, so the audio path does no allocation, no lock and no copy. Effect authors are advised to use fixed-size fields (numbers, enums, `std::array`), so that applying settings never allocates.
+- **Controls** are `Control` entries in `kHardware`: id, name, type (switch, encoder, pot), GPIO pins or MCP3008 channel, and range, step and default. Core 0 decodes them and publishes the values as lock-free atomics in `ControlValues`. Switches are debounced and encoders quadrature-decoded.
+- **Potentiometers** go through an `IAdc` interface implemented by an MCP3008 driver (10-bit, 8 channels, Circle's SPI0 master, 3.3 V reference). Core 0 samples each declared channel at 200 Hz. A moving average plus a hysteresis band of a few LSB removes jitter, and the value is then mapped to the control range.
+  - **Pickup rule:** after power-on or a preset selection, a pot keeps its stored value until the knob leaves the hysteresis band around the reading taken at that moment. Selecting a preset therefore never jumps to wherever the knob happens to sit.
+
+### D9. Write policy
+
+Every SD write goes through `WritePolicy::Check(partition, sector range)`. The policy has two modes:
+
+- `Normal`: partition 4 only.
+- `Update(inactiveSlot)`: partition 4, the inactive slot, and the two boot-state sector ranges of partition 1.
+
+FatFs volumes for partitions 2 and 3 are mounted only during an update (read-write, inactive slot only) or when reading version information (read-only). The policy is pure logic in `core/` and is unit-tested. Violations are rejected and logged.
+
+### D10. Settings envelope and double files
+
+Settings are written as `settings.0.json` and `settings.1.json` on partition 4:
+
+```json
+{ "format": 1, "generation": 42, "crc32": "9a3c11f0",
+  "payload": {
+    "framework": { "bypass": { "powerOn": "last", "engaged": true },
+                   "controls": { "gain": 50 },
+                   "activePreset": 2, "modified": false },
+    "effect":    { "schema": 1, "level": 1.0 },
+    "presets": [ { "id": 2, "name": "Song A",
+                   "controls": { "gain": 70 }, "effect": { "schema": 1, "level": 0.8 } } ] } }
+```
+
+The CRC covers the exact payload text. The reader captures `payload` as raw JSON (Glaze's raw-JSON wrapper), checks the CRC, and only then parses it into the framework struct and the effect struct. Saves are coalesced (at most one per 2 s), run on core 0, alternate between the two files, and end with `f_sync`.
+
+- *Alternative: write to a temp file, then rename.* On FAT the rename is not atomic, and the unlink-plus-rename window needs recovery logic of its own. Rejected.
+
+### D11. USB link
+
+The link uses Circle's `CUSBCDCGadget`. Frames are COBS-encoded with a 0x00 delimiter. Each frame holds `type u8 | flags u8 | request_id u16 | payload | crc32 u32`, with at most 8 KiB decoded. Control messages carry JSON payloads; update chunks carry `offset u32 + bytes`. Message groups:
+- `info`
+- `settings.get` / `settings.put`
+- `controls.describe`
+- `presets.list` / `presets.get` / `presets.save` / `presets.select` / `presets.delete`
+- `update.*`
+- `log.get`
+- `reboot` During development the USB IDs are the pid.codes test VID/PID, set in `Config.mk` (`USB_GADGET_VENDOR_ID`). A pedal that ships needs its own PID.
+
+- *Alternative: USB mass-storage gadget exposing partition 4.* The host and the firmware would both mount FAT, which corrupts it, and it would not carry updates safely. Rejected.
+- *Alternative: MIDI SysEx.* Slow and limited to 7-bit data. Rejected for the template; it can be added later on its own.
+
+### D12. True bypass control
+
+- **Relay drive.** The effect's declared relay GPIO, checked at build time to be in BCM 9–27 (pull-down at reset), drives an NPN transistor or logic MOSFET, with a 100 kΩ pull-down on the base or gate, and a flyback diode across a 5 V non-latching relay coil (TQ2-5V or G6K-2F-Y 5 V).
+- **Footswitch.** Its GPIO uses a pull-up and is debounced at 20 ms.
+- **Switching sequence.**
+  - Engage: DA7213 output stays muted, the relay is energized, the framework waits the relay operate time plus 5 ms, then ramps the output up over 5 ms.
+  - Bypass: the output ramps down over 5 ms, then the relay is de-energized.
+- **Watchdog.** Core 0 restarts a 2 s watchdog only if core 1's block counter advanced since the last check. A hang therefore drops the relay to bypass within about 2 s.
+
+### D13. Display
+
+The display service wraps a Circle addon display driver selected at build time and exposes a `Canvas` (an RGB565 or 1-bit framebuffer plus primitives). Rendering runs on core 2 at the rate the effect asks for, at most 30 fps. Access to the I2C bus shared with the DA7213 is serialized through one bus mutex on cores 0 and 2; core 1 never uses I2C. The framework can take over the canvas for its own status screens.
+
+### D14. Presets
+
+A preset is a named snapshot of the effect settings plus the control values. It lives in the same settings document (D10), so presets get the same double-file crash safety for free.
+
+- **Selection.** Presets are selected and edited from the companion app only, never on the pedal. Selecting one copies it into the live state, which reaches the effect through the triple buffer at a block boundary. The framework then records `activePreset` and clears `modified`.
+- **Live changes.** Any later control or settings change alters only the live state and sets `modified`. The stored preset changes only on an explicit `presets.save`.
+- **Limits.** At most 32 presets by default (a build-time setting), and each document is capped at 64 KiB. Saves that would exceed a limit are rejected before anything is written.
+- **Migration.** Each preset's `effect` section carries its own `schema`. On load, every preset whose schema is older runs through the effect's `Migrate` hook, the same as the live section.
+- *Alternative: one file per preset.* Rejected: crash safety would have to be handled per file, and list and rename operations would turn into directory operations on FAT.
+
+## Trade-offs
+
+- **Compile-time pins vs. runtime pin configuration.** Changing a pin means rebuilding the firmware. In return, conflicts are caught by the compiler instead of on stage, and the relay pin is known before any effect code runs. The hardware of a given pedal is fixed, so a runtime setting would add risk without benefit.
+- **No status LED in the bootloader.** When no slot verifies, the pedal looks dead (but passes signal in bypass). Diagnosis needs the UART. That is accepted, because the bootloader stays independent of effect-specific pins.
+- **Presets inside the settings document.** Every save rewrites the whole document, up to 64 KiB. At most one write per 2 s, so the wear is negligible and the logic stays simple.
+
+- **Bootloader stage vs. boot time.** The extra stage reads and checks up to 2 MiB, which adds a fraction of a second to boot. That buys power-loss-safe slot switching without ever rewriting `config.txt`.
+- **CRC32 at boot, SHA-256 at update.** CRC32 is fast enough to run on every boot and catches storage corruption. SHA-256 is used once per update, for end-to-end integrity. Neither proves authenticity (see Security considerations).
+- **Trial boot writes partition 1 after an update (approved).** This is extra wear and extra write windows on partition 1. They are limited to the trial period and to the boot-state sectors, and they buy automatic rollback from firmware that hangs.
+- **circle-stdlib vs. plain Circle.** It brings a larger image and a heavier toolchain setup, but it is required by Glaze and makes `std::` containers available for non-audio code.
+- **Audio on a separate core with queues.** The queues add about one block of latency (about 1.3 ms at 64 frames) in exchange for isolation from USB and SD activity.
+- **Two settings files vs. one.** Partition 4 holds twice the settings bytes, but a save stays crash-safe without atomic rename.
+- **Gadget-only USB.** The USB port cannot host devices (for example a USB MIDI controller). That is accepted for the template.
+
+## Security considerations
+
+- **Physical access is trust.** Anyone with a USB cable can read and replace settings and firmware. There is no authentication, which is consistent with the Non-goals. The update interface is designed so that Ed25519 signature checking can be added at `update.commit`, and optionally in the bootloader, without changing the protocol shape: a signature field is reserved in `update.begin`.
+- **Input hardening.**
+  - Frames are length-limited (8 KiB) and CRC-checked.
+  - JSON parsing runs only on core 0 with a size cap (64 KiB per settings document). Preset payloads go through the same validation as settings writes, and the preset count is capped.
+  - Out-of-range values are clamped.
+  - Update offsets and sizes are checked against `KERNEL_MAX_SIZE` before any write.
+  - The frame decoder and settings parser get fuzz tests on the host (libFuzzer) as a stretch goal.
+- **Write policy as defense in depth.** A bug in any USB command handler cannot write the active slot or files on partition 1, because the policy rejects it centrally.
+- **No secrets on the device.** Logs hold no host data beyond command types and results.
+- **USB IDs.** Using someone else's VID/PID is a compliance problem, not a technical one. The template ships with test IDs and documents the need for a real allocation.
+- **Electrical safety for the player.** Unpowered or reset means bypass, so a firmware fault cannot mute a live signal for longer than the watchdog timeout.
+
+## Risks / Trade-offs
+
+- [No Circle DA7213 driver; clock setup unknown] → Spike task first: bring up the DA7213 with passthrough and a test tone before building other features on it, and record the register sequence and clock roles.
+- [`app.bin` grows past 2 MiB with circle-stdlib and Glaze] → Check the size in the build (fail above the limit). `KERNEL_MAX_SIZE` can be raised in a multiple of 16 KiB, but the bootloader's load buffer and the update size check must use the same value, so it is defined once in a shared header.
+- [SD card corrupts data on power loss beyond the sector being written] → Copies 4 MiB apart, partitions 4 MiB-aligned, and documentation recommending industrial or power-loss-protected cards. A power-cut test jig is part of verification.
+- [Watchdog keeps running across the chainload, so a slow app startup trips it] → Trial timeout is 15 s (the hardware maximum). The framework services the watchdog early in startup. Startup time is measured in tests.
+- [Rolled-back firmware meets settings written by newer firmware] → Tolerant parsing (unknown keys ignored, missing keys default) and no saves under a new schema version while a trial is pending.
+- [GPL obligations] → Circle is GPL-3.0, so every firmware built from this template is GPL-3.0 when distributed. Glaze is MIT. A LICENSE and a notice for effect authors go in the README.
+- [Relay contact bounce or coil current affects the 5 V rail or audio] → Hardware note: flyback diode, local decoupling, coil supply from 5 V and not 3.3 V. Click suppression covers the digital side only; mechanical relay clicks on the analog path are inherent to true bypass.
+- [Pin conflicts with Codec Zero onboard parts] → Reserved-pin table derived from the Codec Zero schematic and enforced at compile time by the `kHardware` validator.
+- [Potentiometer noise from SPI traffic or the 3.3 V rail] → Filtering plus hysteresis in software. Hardware notes: a separate filtered reference for the MCP3008, and pot wiring kept away from the audio path.
+- [A preset select makes a pot value differ from the knob position] → Pickup rule (D8): the stored value holds until the knob is moved.
+
+## Migration Plan
+
+There is no existing firmware, so nothing needs migrating. Rollout order:
+
+1. Toolchain and build skeleton.
+2. DA7213 spike.
+3. Core logic with tests.
+4. Bootloader.
+5. Framework.
+6. USB and update.
+7. Power-loss test campaign.
+
+**Field rollback:** automatic through trial boots. Manual rollback: reflash the card image.
+
+**Settings format:** carries `format` and the effect `schema` from day one, so future migrations have a hook.
+
+## Resolved Decisions
+
+1. **Trial-boot writes to partition 1:** allowed. The trial period counts as part of the update (D3–D5).
+2. **Rotary controls:** both encoders and potentiometers. Potentiometers go through an MCP3008 on SPI0 (D8).
+3. **Per-song adjustments:** named presets, managed and selected from the companion app (D14).
+4. **Partition 4 size:** fixed at 256 MiB (D2).
+5. **Pins:** declared by each effect as a compile-time constant and validated at build time. The bootloader touches no GPIO (D4, D8).
+6. **Input level:** an external input buffer is part of the hardware; the firmware assumes line level (Context).
+
+## Open Questions
+
+1. **Default pin assignment for the passthrough effect.** It is picked during the DA7213 spike, once the Codec Zero schematic confirms which pins its onboard button and LEDs use.
+2. **Preset extras in the app protocol.** Reordering, import and export of presets are not specified. Add them later if the companion app needs them.
