@@ -26,6 +26,17 @@ Partition 1 SHALL contain the Raspberry Pi firmware files the Pi Zero 2 W needs 
 - **WHEN** the files of partition 1 are listed
 - **THEN** no file represents the boot state, and the boot-state sectors lie inside the FAT32 reserved region of partition 1
 
+### Requirement: Pinned Raspberry Pi firmware
+The image tool SHALL take the Raspberry Pi firmware files for partition 1 only from the toolchain directory, where they were downloaded from the `boot/` folder of the `raspberrypi/firmware` GitHub repository at the release tag pinned in the repository's toolchain lock file. The image tool SHALL verify each file's SHA-256 against the lock file before copying it.
+
+#### Scenario: Firmware installed
+- **WHEN** the toolchain setup has installed the pinned firmware and `make image` runs
+- **THEN** partition 1 receives exactly those files, byte-for-byte equal to the pinned release
+
+#### Scenario: Firmware missing or altered
+- **WHEN** a firmware file is missing from the toolchain directory or its SHA-256 differs from the lock file
+- **THEN** the image build fails with a message that names the file and tells the user to run the toolchain setup
+
 ### Requirement: Write access in normal operation
 During normal operation the firmware SHALL write only to partition 4. All writes to the SD card SHALL pass through a single write policy that rejects any write outside the partitions allowed in the current mode.
 

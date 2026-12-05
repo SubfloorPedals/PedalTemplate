@@ -1,0 +1,10 @@
+# Static analysis for the C/C++ sources (docs/dev/development_guidelines.md).
+# Run with `make lint`.
+Checks: >
+  -*,
+  cppcoreguidelines-*,
+  modernize-*,
+  -modernize-use-trailing-return-type
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(^|/)(core/include|framework|bootloader|effects)/'
+ExcludeHeaderFilterRegex: '/external/'

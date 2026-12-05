@@ -1,0 +1,55 @@
+PedalTemplate
+Copyright 2026 Thomas Bonk
+
+This product's own source code is licensed under the Apache License,
+Version 2.0 (see LICENSE).
+
+-------------------------------------------------------------------------------
+Third-party components
+-------------------------------------------------------------------------------
+
+The firmware is built with the following third-party components. They are
+not part of this repository's Apache-2.0 sources: they are fetched as git
+submodules under external/ or downloaded into toolchain/ by
+tools/setup-toolchain.sh, and each keeps its own license.
+
+  Circle (https://github.com/rsta2/circle)
+    Bare-metal C++ environment for the Raspberry Pi.
+    License: GNU General Public License v3.0 (GPL-3.0)
+    Pulled in by circle-stdlib (external/circle-stdlib/libs/circle).
+
+  circle-stdlib (https://github.com/smuehlst/circle-stdlib)
+    Circle combined with newlib and libstdc++.
+    License: GNU General Public License v3.0 (GPL-3.0)
+    Bundled newlib and other libraries carry their own licenses; see the
+    files in external/circle-stdlib.
+
+  Glaze (https://github.com/stephenberry/glaze)
+    JSON serialization library.
+    License: MIT
+
+  doctest (https://github.com/doctest/doctest)
+    Host unit-test framework, used only for host tests, not linked into the
+    firmware.
+    License: MIT
+
+  Raspberry Pi firmware (https://github.com/raspberrypi/firmware)
+    bootcode.bin, start.elf, fixup.dat and the device tree blob, copied
+    onto the SD card image. Not stored in this repository.
+    License: Broadcom redistributable binary license (boot/LICENCE.broadcom)
+    and GPL-2.0 for the device tree blob.
+
+  Arm GNU Toolchain (https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads)
+    Cross compiler used to build the firmware. Not stored in this
+    repository and not part of the firmware.
+
+-------------------------------------------------------------------------------
+License of distributed firmware binaries
+-------------------------------------------------------------------------------
+
+The bootloader (kernel8.img) and the application image (app.bin) link this
+project's Apache-2.0 code with Circle and circle-stdlib, which are GPL-3.0.
+Apache-2.0 code may be combined into a GPL-3.0 work, so every distributed
+firmware binary is a combined work licensed under the GPL-3.0. Whoever
+distributes such a binary must offer its complete corresponding source,
+including the effect's source code, under the terms of the GPL-3.0.

@@ -1,3 +1,21 @@
+### PedalTemplate ###
+# The CMake template above ignores every Makefile, but Circle, the bootloader,
+# the app and the top-level build are Make-based. Re-include them; CMake's
+# generated Makefiles live under build/ and stay ignored.
+!Makefile
+
+# Host build trees (CMake, coverage)
+build/
+
+# Compiler and Raspberry Pi firmware installed by tools/setup-toolchain.sh
+toolchain/
+
+# Circle build outputs and SD card images
+kernel*.img
+app.bin
+*.lst
+*.img
+
 # Created by https://www.toptal.com/developers/gitignore/api/macos,linux,windows,c,c++,cmake,visualstudio,visualstudiocode
 # Edit at https://www.toptal.com/developers/gitignore?templates=macos,linux,windows,c,c++,cmake,visualstudio,visualstudiocode
 
@@ -47,7 +65,6 @@
 *.pdb
 
 # Kernel Module Compile Results
-*.mod*
 *.cmd
 .tmp_versions/
 modules.order

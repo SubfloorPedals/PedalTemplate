@@ -9,12 +9,12 @@ Target and constraints:
 - **Boot ROM limits.** The BCM2710 boot ROM and GPU firmware read only the first FAT partition of an MBR-partitioned card and load `kernel8.img` from it. That is why a chainloading bootloader is needed to get A/B slots.
 - **Circle facts the design relies on** (checked against Circle sources):
   - `EnableChainBoot()` copies an image to the kernel load address and jumps to it, and asserts when built with `ARM_ALLOW_MULTI_CORE`.
-  - `KERNEL_MAX_SIZE` defaults to 2 MiB.
+  - `KERNEL_MAX_SIZE` defaults to 2 MiB in plain Circle; circle-stdlib's `configure` passes 4 MiB (`--kernel-max-size`, default 4). The template uses 4 MiB, set once as `PEDAL_KERNEL_MAX_SIZE_MB` in `core/include/pedal/limits.h` and passed to `configure` by the top-level Makefile.
   - `CBcmWatchdog` allows at most 15 s.
   - USB gadget drivers exist for serial CDC, MSD and MIDI. There is no OTG: the port works in gadget mode or host mode, not both.
   - Sound controllers exist only for PCM512x and WM8960, not for DA7213.
   - The display addon provides drivers for SSD1306/1309, ST7789, ILI9341 and HD44780.
-- **Glaze** needs C++23 (GCC 13+), which Circle's recommended GCC 14 toolchain meets, and a hosted standard library. Circle alone has none, so the template builds on **circle-stdlib** (Circle plus newlib plus libstdc++).
+- **Glaze** needs C++23 (GCC 13+), which Circle's recommended toolchain (Arm GNU GCC 15.2.Rel1, the version Circle Step51.1.1 and circle-stdlib v21 are tested with) meets, and a hosted standard library. Circle alone has none, so the template builds on **circle-stdlib** (Circle plus newlib plus libstdc++).
 
 Stakeholders: effect authors, who want to touch as little framework code as possible, and players, who need a pedal that never cuts the signal and survives power loss on stage.
 
@@ -50,13 +50,33 @@ core/                Circle-free C++ (host-testable): crc32, sha256, cobs, frame
 effects/passthrough/ default effect
 tests/               host unit tests (CMake + doctest), coverage via gcov/llvm-cov
 tools/mkimage/       SD card image builder
+tools/setup-toolchain.sh, tools/toolchain.lock   toolchain provisioning (D15)
 external/            circle-stdlib (submodule, pins Circle), glaze (submodule)
+toolchain/           not in git: compiler + Raspberry Pi firmware, created by setup-toolchain.sh
 ```
 
 The target build uses Circle's Makefile system, driven by a top-level Makefile: `make bootloader`, `make app EFFECT=passthrough`, `make image`. Host tests use CMake, because the `core/` code has no Circle dependency.
 
 - *Alternative: a single CMake build for target and host.* Rejected for now. Circle and circle-stdlib are built with their own Makefiles, and wrapping them adds friction without benefit.
 - `core/` parts used by the bootloader (crc32, boot-state codec) stay freestanding: fixed-width integer headers only, no allocation.
+
+### D15. Toolchain and Raspberry Pi firmware provisioning
+
+`tools/setup-toolchain.sh` installs everything the build needs from outside the repository into one toolchain directory. The default is `toolchain/` at the repository root (ignored by git); the `PEDAL_TOOLCHAIN` environment variable overrides it, so several checkouts can share one installation.
+
+```
+$PEDAL_TOOLCHAIN/
+  gcc-aarch64/                       Arm GNU toolchain (aarch64-none-elf, GCC 15.2.Rel1)
+  rpi-firmware/<tag>/                bootcode.bin, start.elf, fixup.dat, bcm2710-rpi-zero-2-w.dtb
+```
+
+- **Source and pinning.** The Raspberry Pi firmware files come straight from the `boot/` folder of the `raspberrypi/firmware` GitHub repository, at a release tag pinned in `tools/toolchain.lock`. The lock file holds the tag, the file list and a SHA-256 for each file, and the same for the compiler archive.
+- **Download.** The script fetches each file on its own over HTTPS from the pinned tag. The repository is about 59 GB, so it is never cloned.
+- **Verification.** The script checks every file against its SHA-256 and refuses to install on a mismatch. Running it again with an unchanged lock file does nothing.
+- **Consumers.** `make image` takes the firmware only from `$PEDAL_TOOLCHAIN/rpi-firmware/<tag>/`, with the tag read from the lock file. It fails with a hint to run the setup script when files are missing or their checksums don't match. Circle's own `boot/` download is not used, so there is exactly one pinned firmware version.
+- **Bumping.** Upgrading the firmware means editing the tag and checksums in the lock file, then retesting boot and audio. The first pin is the release closest to the firmware revision that the pinned Circle version tested against.
+- *Alternative: use Circle's `boot/Makefile`.* That pins a commit in a submodule we don't own and puts files inside `external/`. Rejected in favor of one lock file under our control.
+- *Alternative: commit the firmware binaries to the repo.* That adds Broadcom-licensed blobs to an Apache-2.0 repository and bloats history. Rejected.
 
 ### D2. Boot-state location: FAT32 reserved region of partition 1
 
@@ -314,7 +334,7 @@ A preset is a named snapshot of the effect settings plus the control values. It 
 - **No status LED in the bootloader.** When no slot verifies, the pedal looks dead (but passes signal in bypass). Diagnosis needs the UART. That is accepted, because the bootloader stays independent of effect-specific pins.
 - **Presets inside the settings document.** Every save rewrites the whole document, up to 64 KiB. At most one write per 2 s, so the wear is negligible and the logic stays simple.
 
-- **Bootloader stage vs. boot time.** The extra stage reads and checks up to 2 MiB, which adds a fraction of a second to boot. That buys power-loss-safe slot switching without ever rewriting `config.txt`.
+- **Bootloader stage vs. boot time.** The extra stage reads and checks up to `KERNEL_MAX_SIZE` (4 MiB), which adds a fraction of a second to boot. That buys power-loss-safe slot switching without ever rewriting `config.txt`.
 - **CRC32 at boot, SHA-256 at update.** CRC32 is fast enough to run on every boot and catches storage corruption. SHA-256 is used once per update, for end-to-end integrity. Neither proves authenticity (see Security considerations).
 - **Trial boot writes partition 1 after an update (approved).** This is extra wear and extra write windows on partition 1. They are limited to the trial period and to the boot-state sectors, and they buy automatic rollback from firmware that hangs.
 - **circle-stdlib vs. plain Circle.** It brings a larger image and a heavier toolchain setup, but it is required by Glaze and makes `std::` containers available for non-audio code.
@@ -339,11 +359,11 @@ A preset is a named snapshot of the effect settings plus the control values. It 
 ## Risks / Trade-offs
 
 - [No Circle DA7213 driver; clock setup unknown] → Spike task first: bring up the DA7213 with passthrough and a test tone before building other features on it, and record the register sequence and clock roles.
-- [`app.bin` grows past 2 MiB with circle-stdlib and Glaze] → Check the size in the build (fail above the limit). `KERNEL_MAX_SIZE` can be raised in a multiple of 16 KiB, but the bootloader's load buffer and the update size check must use the same value, so it is defined once in a shared header.
+- [`app.bin` grows past the 4 MiB limit with circle-stdlib and Glaze] → Check the size in the build (fail above the limit). `KERNEL_MAX_SIZE` can be raised in whole MiB (Circle needs a multiple of 16 KiB), but the bootloader's load buffer and the update size check must use the same value, so it is defined once in a shared header.
 - [SD card corrupts data on power loss beyond the sector being written] → Copies 4 MiB apart, partitions 4 MiB-aligned, and documentation recommending industrial or power-loss-protected cards. A power-cut test jig is part of verification.
 - [Watchdog keeps running across the chainload, so a slow app startup trips it] → Trial timeout is 15 s (the hardware maximum). The framework services the watchdog early in startup. Startup time is measured in tests.
 - [Rolled-back firmware meets settings written by newer firmware] → Tolerant parsing (unknown keys ignored, missing keys default) and no saves under a new schema version while a trial is pending.
-- [GPL obligations] → Circle is GPL-3.0, so every firmware built from this template is GPL-3.0 when distributed. Glaze is MIT. A LICENSE and a notice for effect authors go in the README.
+- [License mix] → The template's own sources are Apache-2.0. Circle and circle-stdlib are GPL-3.0 and Glaze is MIT. Apache-2.0 code may be combined into a GPL-3.0 work, but not the reverse, so a distributed firmware binary (bootloader or `app.bin`) is a combined work under GPL-3.0, and its corresponding source must be offered. A `NOTICE` file and a licensing section in the README explain this to effect authors. Code is never copied from GPL-2.0-only sources such as the Linux DA7213 driver; register values come from the datasheet.
 - [Relay contact bounce or coil current affects the 5 V rail or audio] → Hardware note: flyback diode, local decoupling, coil supply from 5 V and not 3.3 V. Click suppression covers the digital side only; mechanical relay clicks on the analog path are inherent to true bypass.
 - [Pin conflicts with Codec Zero onboard parts] → Reserved-pin table derived from the Codec Zero schematic and enforced at compile time by the `kHardware` validator.
 - [Potentiometer noise from SPI traffic or the 3.3 V rail] → Filtering plus hysteresis in software. Hardware notes: a separate filtered reference for the MCP3008, and pot wiring kept away from the audio path.

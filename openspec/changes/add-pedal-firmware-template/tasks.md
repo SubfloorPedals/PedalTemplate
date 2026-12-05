@@ -1,15 +1,19 @@
 ## 1. Repository and toolchain
 
-- [ ] 1.1 `git init`, add `.gitignore` (build outputs, images, host build dirs) and a GPL-3.0 `LICENSE`
-- [ ] 1.2 Create the directory skeleton from design D1 (`bootloader/`, `framework/`, `core/`, `effects/passthrough/`, `tests/`, `tools/mkimage/`, `external/`)
-- [ ] 1.3 Add circle-stdlib as a submodule under `external/` and pin a release tag
-- [ ] 1.4 Add Glaze as a submodule under `external/` and pin a release tag
-- [ ] 1.5 Document the toolchain (AArch64 GCC 14 bare-metal) install steps in `README.md`
-- [ ] 1.6 Configure circle-stdlib for `RASPPI=3`, AArch64, and verify it builds one of its samples
-- [ ] 1.7 Create a top-level `Makefile` with empty `bootloader`, `app`, `image`, `test` and `clean` targets
-- [ ] 1.8 Create `tests/CMakeLists.txt` with doctest and a trivial passing test; wire it to `make test`
-- [ ] 1.9 Add coverage build (`make coverage`) using gcov/llvm-cov over `core/` with an 80% line threshold
-- [ ] 1.10 Add a shared header `core/include/pedal/limits.h` defining `KERNEL_MAX_SIZE`, sector numbers of the boot-state copies and partition indices
+- [x] 1.1 `git init` and `.gitignore`
+- [x] 1.2 Add the Apache-2.0 `LICENSE` and a `NOTICE` listing third-party licenses (Circle and circle-stdlib GPL-3.0, Glaze MIT)
+- [x] 1.3 Create the directory skeleton from design D1 (`bootloader/`, `framework/`, `core/`, `effects/passthrough/`, `tests/`, `tools/mkimage/`, `external/`)
+- [x] 1.4 Add circle-stdlib as a submodule under `external/` and pin a release tag
+- [x] 1.5 Add Glaze as a submodule under `external/` and pin a release tag
+- [x] 1.6 Create `tools/toolchain.lock` with the pinned `raspberrypi/firmware` release tag, the four boot file names and their SHA-256 checksums
+- [x] 1.7 Write `tools/setup-toolchain.sh` that downloads each firmware file from the pinned tag's `boot/` folder into `$PEDAL_TOOLCHAIN/rpi-firmware/<tag>/` (default `toolchain/`) and verifies its SHA-256
+- [x] 1.8 Extend `setup-toolchain.sh` to download the pinned Arm GNU AArch64 GCC 15.2.Rel1 archive (aarch64-none-elf, matching the host OS and CPU) into `$PEDAL_TOOLCHAIN/gcc-aarch64/`, verify it and unpack it; make reruns a no-op
+- [x] 1.9 Document `setup-toolchain.sh` and `PEDAL_TOOLCHAIN` in `README.md`
+- [x] 1.10 Configure circle-stdlib for `RASPPI=3`, AArch64, and verify it builds one of its samples
+- [x] 1.11 Create a top-level `Makefile` with empty `bootloader`, `app`, `image`, `test` and `clean` targets
+- [x] 1.12 Create `tests/CMakeLists.txt` with doctest and a trivial passing test; wire it to `make test`
+- [x] 1.13 Add coverage build (`make coverage`) using gcov/llvm-cov over `core/` with an 80% line threshold
+- [x] 1.14 Add a shared header `core/include/pedal/limits.h` defining `KERNEL_MAX_SIZE`, sector numbers of the boot-state copies and partition indices
 
 ## 2. DA7213 bring-up spike (hardware)
 
@@ -114,13 +118,14 @@
 ## 11. SD card image tooling
 
 - [ ] 11.1 Write `tools/mkimage` script that creates an image with an MBR and four 4 MiB-aligned FAT32 partitions sized 64, 64, 64 and 256 MiB
-- [ ] 11.2 Format partition 1 with 16384 reserved sectors and copy firmware files (`bootcode.bin`, `start.elf`, `fixup.dat`, `bcm2710-rpi-zero-2-w.dtb`), `config.txt` and bootloader `kernel8.img`
-- [ ] 11.3 Write `config.txt` with `arm_64bit=1` and `kernel=kernel8.img` for `[pi02]`
-- [ ] 11.4 Copy `app.bin` into partitions 2 and 3
-- [ ] 11.5 Add a small host tool that writes an initial boot-state record (slot A active, both CRCs) into both copies
-- [ ] 11.6 Write a default settings file into partition 4
-- [ ] 11.7 Add a host check that verifies the image layout (offsets, FS types, reserved sectors untouched by files)
-- [ ] 11.8 Hook the tooling into `make image`
+- [ ] 11.2 Format partition 1 with 16384 reserved sectors and copy `config.txt` and bootloader `kernel8.img`
+- [ ] 11.3 Copy the firmware files from `$PEDAL_TOOLCHAIN/rpi-firmware/<tag>/` (tag from `tools/toolchain.lock`) after checking each SHA-256; fail with a hint to run the setup script if missing or altered
+- [ ] 11.4 Write `config.txt` with `arm_64bit=1` and `kernel=kernel8.img` for `[pi02]`
+- [ ] 11.5 Copy `app.bin` into partitions 2 and 3
+- [ ] 11.6 Add a small host tool that writes an initial boot-state record (slot A active, both CRCs) into both copies
+- [ ] 11.7 Write a default settings file into partition 4
+- [ ] 11.8 Add a host check that verifies the image layout (offsets, FS types, reserved sectors untouched by files)
+- [ ] 11.9 Hook the tooling into `make image`
 
 ## 12. Framework: startup skeleton
 
@@ -261,4 +266,4 @@
 - [ ] 23.2 Write `docs/dev/effect-authoring.md`: creating an effect, settings struct, `kHardware` pin assignment and its build-time checks, controls, display, how presets use the settings type
 - [ ] 23.3 Write `docs/dev/usb-protocol.md`: framing, message types (including presets), payloads, error codes
 - [ ] 23.4 Update `CLAUDE.md` with build, flash and test commands
-- [ ] 23.5 Add the GPL-3.0 notice for effect authors and the USB VID/PID allocation note
+- [ ] 23.5 Document licensing for effect authors (template sources Apache-2.0; distributed firmware binaries link Circle and fall under GPL-3.0) and the USB VID/PID allocation note

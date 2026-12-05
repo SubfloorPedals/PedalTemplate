@@ -2,7 +2,7 @@
 
 ## File Headers
 
-Source files shall have the following file header.
+C and C++ source files (`.c`, `.cpp`, `.h`, `.hpp`) shall have the following file header. Scripts and build files (shell, Makefile, CMake) carry a `SPDX-License-Identifier: Apache-2.0` comment instead.
 
 ```c
 /*
@@ -46,6 +46,16 @@ Source files shall have the following file header.
 * **Return values instead of using output parameters:** Modern C++ compilers optimize return values (RVO/move semantics), making `Result compute()` cleaner and faster than `void compute(Result& out)`.
 * **Keep headers self-contained:** Every `.h` file should compile on its own, use `#pragma once` or unique `#define` include guards, and include only what it directly uses.
 
+## Embedded Exceptions (Firmware Code)
+
+The rules above apply as written to the host tests (`tests/`) and host-only tools. Code that runs on the pedal (`bootloader/`, `framework/`, `effects/` and `core/`) has hard real-time and power-loss constraints, so it follows these JSF-style restrictions wherever they conflict with the rules above:
+
+* **No exceptions, no RTTI:** Firmware code is built with `-fno-exceptions -fno-rtti`. circle-stdlib enables both by default, so the bootloader and app builds switch them off explicitly. `core/` is compiled the same way on the host, so code that throws fails there too. Report errors through return values (`std::expected`, `std::optional` or an error `enum class`), never `throw`, `dynamic_cast` or `typeid`. Use Glaze's non-throwing API, which returns error codes.
+* **Heap allocation only outside real-time code:** Smart pointers and standard containers may allocate during startup, before the audio loop runs, and in non-real-time code on core 0 (USB link, storage, JSON). Real-time code (audio processing on core 1, interrupt handlers) must not allocate, free or block on a lock that non-real-time code holds. Use `std::array`, buffers reserved during startup and lock-free queues there. RAII and the Rule of Zero still apply.
+* **Freestanding code for the bootloader:** The `core/` parts the bootloader uses (CRC32, boot-state codec) use only fixed-width integer types and freestanding headers, and never allocate.
+* **No recursion in real-time code or the bootloader:** Their stack use must be bounded. Recursive parsing (Glaze) runs only on core 0 and only on input with a capped size.
+* **Macros only where Circle or the compiler define them:** Configuration that Circle passes as macros (`KERNEL_MAX_SIZE`, `RASPPI`, `AARCH`) may be tested with `#ifdef` and checked against `constexpr` values with `static_assert`. Don't define new macros.
+
 ## Major Style Guides Comparison
 
 Different organizations tailor these rules to their specific performance or safety constraints:
@@ -64,3 +74,16 @@ Guidelines only work if enforced automatically by tooling:
 * **Static Analysis:** Run `clang-tidy` with the `cppcoreguidelines-*` and `modernize-*` checks enabled.
 * **Formatting:** Use `.clang-format` to eliminate manual code-style debates.
 * **Sanitizers:** Run tests with AddressSanitizer (`-fsanitize=address`) and UndefinedBehaviorSanitizer (`-fsanitize=undefined`).
+
+In this repository:
+
+| Rule | Enforced by |
+|---|---|
+| Warnings as errors | `-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror` in [tests/CMakeLists.txt](../../tests/CMakeLists.txt) |
+| Sanitizers | `make test` builds with ASan and UBSan |
+| Formatting | [.clang-format](../../.clang-format); `make format` applies it, `make lint` checks it |
+| Static analysis | [.clang-tidy](../../.clang-tidy) (`cppcoreguidelines-*`, `modernize-*`, warnings as errors); `make lint` |
+| No exceptions or RTTI in `core/` | `-fno-exceptions -fno-rtti` on `core/` in the host build |
+| Line coverage of `core/` ≥ 80 % | `make coverage` |
+
+Run `make lint test` before every commit.

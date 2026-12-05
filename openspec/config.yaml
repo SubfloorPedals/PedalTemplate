@@ -2,9 +2,13 @@ schema: spec-driven
 
 # Project context
 context: |
-  Tech stack: Raspberry PiC++
-  We use conventional commits
-  Domain: e-commerce platform
+  Tech stack: bare-metal C++23 firmware on Circle (via circle-stdlib) for a
+  Raspberry Pi Zero 2 WH with a Raspberry Pi Codec Zero; Glaze for JSON; host
+  unit tests with CMake and doctest.
+  We use conventional commits.
+  Domain: guitar effect pedal firmware template (see docs/dev/requirements.md).
+  Coding rules: docs/dev/development_guidelines.md, including its embedded
+  exceptions for firmware code.
 
 # Per-artifact rules (optional)
 rules:
@@ -18,6 +22,7 @@ rules:
   tasks:
     - Break task groups into chunks of max 10 minutes
   development:
-    - Use a consistent code style and follow the project's coding guidelines
+    - Follow docs/dev/development_guidelines.md, including the file header on every C/C++ file and the embedded exceptions (no exceptions or RTTI, no heap or recursion in real-time code) for bootloader/, framework/, effects/ and core/
+    - Run `make lint test` and keep it passing
     - Write unit tests for all new features and bug fixes
     - Ensure code coverage is above 80%

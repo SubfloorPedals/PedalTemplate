@@ -1,0 +1,30 @@
+# Pinned external build inputs, installed by tools/setup-toolchain.sh into
+# $PEDAL_TOOLCHAIN (default: toolchain/ at the repository root).
+#
+# Format: one record per line, fields separated by whitespace, '#' starts a
+# comment. Read by tools/setup-toolchain.sh and by the top-level Makefile.
+#
+#   firmware-tag   <raspberrypi/firmware release tag>
+#   firmware       <file in the tag's boot/ folder>  <sha256>
+#   gcc-version    <Arm GNU Toolchain release>
+#   gcc            <host os-cpu>  <archive name>  <sha256>
+#
+# Bumping a version: change the tag or version, replace every checksum of
+# that group, run tools/setup-toolchain.sh, then retest boot and audio.
+
+# Raspberry Pi firmware for partition 1 (Pi Zero 2 W).
+# 1.20250915 is the first release after the firmware commit that Circle
+# Step51.1.1 (pinned by circle-stdlib v21) tests against.
+firmware-tag   1.20250915
+firmware       bootcode.bin               4948532b1c5b60935388301715154ad8d3ed394727568d830ea883468a3f5ef9
+firmware       start.elf                  14d54df30f437e2120dd99f81ae0427ad033a7ed258e20b366a5ffcff5633e35
+firmware       fixup.dat                  bf23063135feaba121b2a8340cc1d25425d921551c8cb3446efd21f3aa50f396
+firmware       bcm2710-rpi-zero-2-w.dtb   eca6bd75bee063e117480d3ee269c5d74cd7fce824bdfb65bb4af4b7308595b6
+
+# Arm GNU Toolchain, AArch64 bare-metal target (aarch64-none-elf).
+# 15.2.Rel1 is the version Circle Step51.1.1 and circle-stdlib v21 are tested
+# with. Arm publishes no build of it for Intel macOS or Windows.
+gcc-version    15.2.rel1
+gcc            darwin-arm64    arm-gnu-toolchain-15.2.rel1-darwin-arm64-aarch64-none-elf.tar.xz   37084c99bc05fda43a6c48900c638ae4fd6d93e2287ceb3e9bcda55437f1aadd
+gcc            linux-x86_64    arm-gnu-toolchain-15.2.rel1-x86_64-aarch64-none-elf.tar.xz         66f7ce7c1bf662f589a4caf440812375f3cd8000a033ccf0971127a0726d6921
+gcc            linux-aarch64   arm-gnu-toolchain-15.2.rel1-aarch64-aarch64-none-elf.tar.xz        46195685b6aec1077e3f1b7706b43a6aa1fef4d8d3bff3a411b7dad1c5b1196b

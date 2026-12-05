@@ -4,11 +4,30 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Template project for guitar effect pedal firmware. **No source code, build system or tests exist yet**: the repo holds requirements and an OpenSpec scaffold only. When a build system is added, document its build, flash and test commands here.
+Template project for guitar effect pedal firmware. Being built from the OpenSpec change `add-pedal-firmware-template`: the build skeleton, toolchain provisioning and host test setup exist; bootloader, framework and image tool do not yet (their make targets print "not implemented yet"). Flash instructions follow once `make image` works.
 
 Authoritative inputs:
 - [docs/dev/requirements.md](docs/dev/requirements.md): firmware requirements (source of truth for design decisions).
 - [docs/dev/knowledge_collection.md](docs/dev/knowledge_collection.md): reference links (Circle, Glaze, Codec Zero docs).
+
+## Build and test
+
+- `make test`: host unit tests (CMake + doctest, sources in `tests/`, code under test in `core/`). Build tree `build/host`.
+- `make coverage`: host tests with line coverage of `core/`, fails below 80 % (`tools/coverage-check.sh`, gcov or `llvm-cov gcov`).
+- `make toolchain`: runs `tools/setup-toolchain.sh`, which installs the pinned Arm GNU GCC 15.2.Rel1 (aarch64-none-elf) and Raspberry Pi firmware from `tools/toolchain.lock` into `$PEDAL_TOOLCHAIN` (default `toolchain/`, git-ignored), SHA-256 verified; no-op when up to date. Every target needing the cross compiler depends on it. Never use a compiler from `PATH`.
+- `make circle-stdlib`: configures (`-r 3`, AArch64, `--kernel-max-size` from `core/include/pedal/limits.h`) and builds `external/circle-stdlib` in-tree. On macOS it needs `brew install bash gnu-getopt`.
+- `make clean` removes `build/`; `make distclean` also resets circle-stdlib.
+- Submodules: `external/circle-stdlib` (v21, pins Circle Step51.1.1), `external/glaze` (v9.1.0). Host tests use doctest from `external/circle-stdlib/libs/doctest`.
+- `make lint`: clang-format check plus clang-tidy (`cppcoreguidelines-*`, `modernize-*`, warnings as errors) using `build/host/compile_commands.json`; `make format` reformats. Tools come from `PATH` or Homebrew LLVM.
+- `make test` builds with ASan + UBSan. Run `make lint test` before committing.
+- Top-level Makefile must stay compatible with GNU make 3.81 (macOS default).
+
+## Coding rules
+
+Follow [docs/dev/development_guidelines.md](docs/dev/development_guidelines.md). Key points:
+- Every C/C++ file (`.c`, `.cpp`, `.h`, `.hpp`) starts with the Apache-2.0 file header from the guide (filename, `PedalTemplate`, author, date, copyright). Scripts and build files use an SPDX line instead.
+- Firmware code (`bootloader/`, `framework/`, `effects/`, `core/`) follows the guide's embedded exceptions: no exceptions or RTTI (errors as `std::expected`/`std::optional`/`enum class`), no heap use, locks or recursion in real-time code (core 1 audio, interrupts), freestanding and allocation-free code for the bootloader, no new macros.
+- `constexpr` and strong types instead of macros and bare integers (see `core/include/pedal/limits.h`).
 
 ## Target platform
 
@@ -45,7 +64,7 @@ Invariants to preserve in any design or code:
 
 ## Workflow: OpenSpec
 
-Changes are planned with OpenSpec (`openspec/`, schema `spec-driven`). `openspec/specs/` and `openspec/changes/` are currently empty.
+Changes are planned with OpenSpec (`openspec/`, schema `spec-driven`). `openspec/specs/` is still empty; the active change is `openspec/changes/add-pedal-firmware-template/`.
 - `/opsx:propose` create a change (proposal, design, specs, tasks)
 - `/opsx:explore` think through ideas before or during a change
 - `/opsx:apply` implement a change's tasks
@@ -57,5 +76,5 @@ Project context and per-artifact rules can be added to [openspec/config.yaml](op
 
 ## Notes
 
-- Directory is not a git repository yet.
+- Git repository; the template sources are licensed Apache-2.0. Circle and circle-stdlib are GPL-3.0, so distributed firmware binaries are GPL-3.0 combined works.
 - The make process shall check whether a toolchain is available. If there is none, the toolchain shall be downloaded and install in the subdirectory toolchain that is not committed and pushed.

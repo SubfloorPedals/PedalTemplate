@@ -1,0 +1,7 @@
+[submodule "external/circle-stdlib"]
+	path = external/circle-stdlib
+	url = https://github.com/smuehlst/circle-stdlib.git
+	ignore = untracked
+[submodule "external/glaze"]
+	path = external/glaze
+	url = https://github.com/stephenberry/glaze.git
