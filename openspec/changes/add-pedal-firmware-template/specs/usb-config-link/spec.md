@@ -8,7 +8,7 @@ The pedal SHALL present itself to a host computer as a USB CDC serial device on 
 - **THEN** the computer enumerates a serial port without a vendor driver on Linux, macOS and Windows 10 or later
 
 ### Requirement: Framed messages with integrity check
-Every message SHALL be sent as one frame containing a message type, a request identifier, a payload and a CRC32, encoded so that frame boundaries can be found again after corrupted or lost bytes. Frames larger than the maximum frame size SHALL be discarded.
+Every message SHALL be sent as one frame containing a message type, a request identifier, a payload and a CRC32, encoded so that frame boundaries can be found again after corrupted or lost bytes. Both the pedal and the host SHALL start every frame with a delimiter as well as end it with one, so bytes that precede a frame cannot corrupt it. Frames larger than the maximum frame size SHALL be discarded.
 
 #### Scenario: Corrupted frame
 - **WHEN** a frame arrives whose CRC32 does not match

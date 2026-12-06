@@ -57,14 +57,14 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 6. Core: USB framing
 
-- [ ] 6.1 Write tests for COBS encode and decode, including empty, 254-byte and 255-byte runs
-- [ ] 6.2 Implement COBS encoder and decoder
-- [ ] 6.3 Write tests for the frame codec: header fields, CRC32 check, oversize rejection
-- [ ] 6.4 Implement the frame codec (type, flags, request id, payload, CRC32)
-- [ ] 6.5 Write tests for a streaming decoder that resynchronizes after garbage bytes
-- [ ] 6.6 Implement the streaming frame decoder with a fixed-size buffer
-- [ ] 6.7 Write tests for `DeviceId`: 64-bit value from vendor and device type, and formatting as `0x` plus 16 hex digits
-- [ ] 6.8 Implement `DeviceId` in `core/` (constexpr, allocation-free formatting into a fixed buffer)
+- [x] 6.1 Write tests for COBS encode and decode, including empty, 254-byte and 255-byte runs
+- [x] 6.2 Implement COBS encoder and decoder
+- [x] 6.3 Write tests for the frame codec: header fields, CRC32 check, oversize rejection
+- [x] 6.4 Implement the frame codec (type, flags, request id, payload, CRC32)
+- [x] 6.5 Write tests for a streaming decoder that resynchronizes after garbage bytes
+- [x] 6.6 Implement the streaming frame decoder with a fixed-size buffer
+- [x] 6.7 Write tests for `DeviceId`: 64-bit value from vendor and device type, and formatting as `0x` plus 16 hex digits
+- [x] 6.8 Implement `DeviceId` in `core/` (constexpr, allocation-free formatting into a fixed buffer)
 
 ## 7. Core: settings envelope
 

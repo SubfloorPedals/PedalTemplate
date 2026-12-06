@@ -315,7 +315,7 @@ The CRC covers the exact payload text. The reader captures `payload` as raw JSON
 
 ### D11. USB link
 
-The link uses Circle's `CUSBCDCGadget`. Frames are COBS-encoded with a 0x00 delimiter. Each frame holds `type u8 | flags u8 | request_id u16 | payload | crc32 u32`, with at most 8 KiB decoded. Control messages carry JSON payloads; update chunks carry `offset u32 + bytes`. Message groups:
+The link uses Circle's `CUSBCDCGadget`. On the wire every frame is `0x00 | COBS(type u8 | flags u8 | request_id u16 | payload | crc32 u32) | 0x00`, little endian, with the CRC32 (D3's CRC-32/ISO-HDLC) over header and payload and at most 8 KiB decoded (8184 bytes of payload). Both sides send the leading delimiter: it ends whatever garbage came before, so garbage costs one rejected pseudo-frame and never the next real frame. Empty frames between delimiters are ignored. The codec lives in `core/` (`cobs.h`, `frame.h`): `EncodeFrame` COBS-encodes header, payload and CRC in pieces straight into the transmit buffer, and `FrameDecoder` takes one byte at a time into fixed inline buffers (about 16 KiB, kept in static storage), reports an oversize frame once at its closing delimiter, and returns rejected frames with their request id when at least the header arrived, so the pedal can name it in the error response. Control messages carry JSON payloads; update chunks carry `offset u32 + bytes`. Message groups:
 - `info`
 - `settings.get` / `settings.put`
 - `controls.describe`
