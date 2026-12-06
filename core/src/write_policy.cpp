@@ -51,7 +51,7 @@ std::expected<void, WriteRejection> WritePolicy::Check(Partition partition,
     if (partition == Partition::Settings) {
         return {};
     }
-    if (!m_updateSlot) {
+    if (m_mode == WriteMode::Normal) {
         return std::unexpected(WriteRejection::PartitionNotWritable);
     }
     if (partition == Partition::Boot) {
@@ -62,8 +62,9 @@ std::expected<void, WriteRejection> WritePolicy::Check(Partition partition,
         }
         return {};
     }
-    if (partition != SlotPartition(*m_updateSlot)) {
-        return std::unexpected(WriteRejection::PartitionNotWritable);  // the active slot
+    // A slot partition: only the update target, and never during a trial.
+    if (m_mode != WriteMode::Update || partition != SlotPartition(m_updateSlot)) {
+        return std::unexpected(WriteRejection::PartitionNotWritable);
     }
     return {};
 }

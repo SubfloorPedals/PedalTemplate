@@ -194,6 +194,44 @@ TEST_CASE("update mode rejects every other sector of partition 1") {
     }
 }
 
+// --- Trial mode -------------------------------------------------------------
+
+TEST_CASE("trial mode allows partition 4 and the boot-state sectors") {
+    WritePolicy policy;
+    policy.EnterTrial();
+    CHECK(policy.Mode() == WriteMode::Trial);
+    CHECK_FALSE(policy.UpdateSlot().has_value());
+    CHECK(Allowed(policy, Partition::Settings, Range(0, 1)));
+    CHECK(Allowed(policy, Partition::Boot, BootStateA()));
+    CHECK(Allowed(policy, Partition::Boot, BootStateB()));
+}
+
+TEST_CASE("trial mode protects both slots, including the rollback target") {
+    WritePolicy policy;
+    policy.EnterTrial();
+    CHECK(Rejection(policy, Partition::SlotA, Range(0, 1)) == WriteRejection::PartitionNotWritable);
+    CHECK(Rejection(policy, Partition::SlotB, Range(0, 1)) == WriteRejection::PartitionNotWritable);
+}
+
+TEST_CASE("trial mode rejects every other sector of partition 1") {
+    WritePolicy policy;
+    policy.EnterTrial();
+    CHECK(Rejection(policy, Partition::Boot, Range(0, 1)) == WriteRejection::NotBootStateSector);
+    CHECK(Rejection(policy, Partition::Boot, Range(pedal::kBootReservedSectors, 1)) ==
+          WriteRejection::NotBootStateSector);
+    CHECK(Rejection(policy, Partition::Boot, Range(pedal::kBootStateSectorA.value, 2)) ==
+          WriteRejection::NotBootStateSector);
+}
+
+TEST_CASE("an update started during a trial replaces the trial permissions") {
+    WritePolicy policy;
+    policy.EnterTrial();
+    policy.EnterUpdate(Slot::A);
+    CHECK(policy.Mode() == WriteMode::Update);
+    CHECK(Allowed(policy, Partition::SlotA, Range(0, 1)));
+    CHECK(Rejection(policy, Partition::SlotB, Range(0, 1)) == WriteRejection::PartitionNotWritable);
+}
+
 // --- 5.3 mode switching -----------------------------------------------------
 
 TEST_CASE("returning to normal mode closes the update permissions") {
@@ -204,6 +242,14 @@ TEST_CASE("returning to normal mode closes the update permissions") {
     CHECK(policy.Mode() == WriteMode::Normal);
     CHECK_FALSE(policy.UpdateSlot().has_value());
     CHECK(Rejection(policy, Partition::SlotB, Range(0, 1)) == WriteRejection::PartitionNotWritable);
+    CHECK(Rejection(policy, Partition::Boot, BootStateA()) == WriteRejection::PartitionNotWritable);
+}
+
+TEST_CASE("confirming the trial returns to normal mode") {
+    WritePolicy policy;
+    policy.EnterTrial();
+    policy.EnterNormal();
+    CHECK(policy.Mode() == WriteMode::Normal);
     CHECK(Rejection(policy, Partition::Boot, BootStateA()) == WriteRejection::PartitionNotWritable);
 }
 

@@ -175,6 +175,7 @@ sequenceDiagram
     P-->>H: ok(reboot pending)
     P->>P: flush settings/logs, reboot
     Note over P: bootloader boots B on trial
+    P->>P: boot state has trial set: policy=Trial
     P->>P: startup ok + 10 s audio without fault
     P->>SD: write boot-state copy (trial=0), policy=Normal
 ```
@@ -283,10 +284,11 @@ PEDAL_REGISTER_EFFECT(PassthroughEffect);  // exactly one per build; a second de
 
 ### D9. Write policy
 
-Every SD write goes through `WritePolicy::Check(partition, sector range)`. The policy has two modes:
+Every SD write goes through `WritePolicy::Check(partition, sector range)`. The policy has three modes:
 
 - `Normal`: partition 4 only.
-- `Update(inactiveSlot)`: partition 4, the inactive slot, and the two boot-state sector ranges of partition 1.
+- `Update(inactiveSlot)`: partition 4, the inactive slot, and the two boot-state sector ranges of partition 1. From update begin until the boot state is switched or the update is aborted.
+- `Trial`: partition 4 and the two boot-state sectors, no slot. New firmware runs in this mode from startup, when the boot state's trial flag is set, until it writes the confirmed record and returns to `Normal`. After the switch, the inactive slot holds the old firmware, the rollback target; firmware on trial cannot overwrite it.
 
 On partition 1 only the two boot-state sectors themselves are writable, never the FAT structures or files around them. Every range must also lie inside its partition (sizes from the card layout): sector numbers are partition-relative, and a sector past the end of partition 1 would land in slot A. Empty ranges are rejected. Implemented in `core/include/pedal/write_policy.h`.
 

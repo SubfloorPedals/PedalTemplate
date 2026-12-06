@@ -49,11 +49,15 @@ During normal operation the firmware SHALL write only to partition 4. All writes
 - **THEN** the write policy rejects the write, returns an error and logs the attempt
 
 ### Requirement: Write access during an update
-While a firmware update is in progress the firmware SHALL be allowed to write the inactive slot partition and the boot-state sectors of partition 1, in addition to partition 4. It SHALL NOT write the active slot partition or any file on partition 1. An update is in progress from its start until the new slot confirms a healthy boot or the update is aborted or rolled back.
+While a firmware update transfers a new image, from the update's start until the boot state is switched to the new slot or the update is aborted, the firmware SHALL be allowed to write the inactive slot partition and the boot-state sectors of partition 1, in addition to partition 4. While new firmware runs on trial, until it confirms a healthy boot, it SHALL be allowed to write only partition 4 and the boot-state sectors, and SHALL NOT write either slot partition, so that the rollback target stays intact. In neither phase SHALL the firmware write the active slot partition or any file on partition 1.
 
 #### Scenario: Update writes only the inactive slot
 - **WHEN** an update is in progress and slot A is active
 - **THEN** writes to partition 3 are allowed and writes to partition 2 are rejected
+
+#### Scenario: Firmware on trial cannot overwrite its rollback target
+- **WHEN** new firmware in slot B runs on trial and any code requests a write to partition 2, which holds the previous firmware
+- **THEN** the write policy rejects the write, while writes to partition 4 and the boot-state sectors are still allowed
 
 #### Scenario: config.txt is never rewritten
 - **WHEN** an update switches the active slot

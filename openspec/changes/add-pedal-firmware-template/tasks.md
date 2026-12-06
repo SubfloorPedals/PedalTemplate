@@ -53,6 +53,7 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 - [x] 5.1 Write tests for `Normal` mode: partition 4 allowed, partitions 1–3 rejected
 - [x] 5.2 Write tests for `Update(inactive)` mode: inactive slot and boot-state sectors allowed, active slot and other partition 1 sectors rejected
 - [x] 5.3 Implement `WritePolicy` with mode switching and range checks
+- [x] 5.4 Add `Trial` mode (partition 4 and boot-state sectors, no slot) with tests
 
 ## 6. Core: USB framing
 
@@ -234,7 +235,7 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 - [ ] 20.4 Implement read-back SHA-256 and CRC32 computation after `f_sync`
 - [ ] 20.5 Write the update switch record through the boot-state store and report success
 - [ ] 20.6 Implement link-loss and 30 s inactivity abort
-- [ ] 20.7 Implement trial confirmation: after startup plus 10 s fault-free audio, write the confirmed record and return policy to `Normal`
+- [ ] 20.7 Implement trial confirmation: enter `Trial` policy at startup when the boot state's trial flag is set; after startup plus 10 s fault-free audio, write the confirmed record and return policy to `Normal`
 - [ ] 20.8 Suppress settings saves under a newer effect schema while a trial is pending
 - [ ] 20.9 Implement the update status request (active slot, slot versions, trial pending, last result)
 - [ ] 20.10 Extend the Python host script with an `update` command that streams an image and reboots
