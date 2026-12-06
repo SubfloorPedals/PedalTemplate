@@ -243,6 +243,15 @@ ImageCheck CheckImageCrc(std::uint32_t crc, const std::optional<SlotImage>& reco
     return recorded && crc != recorded->crc32 ? ImageCheck::CrcMismatch : ImageCheck::Ok;
 }
 
+BootState BuildInitialBootState(const SlotImage& image) noexcept {
+    return BootState{.sequence = 1,
+                     .active = Slot::A,
+                     .previous = Slot::B,
+                     .trial = false,
+                     .attemptsLeft = 0,
+                     .slots = {image, image}};
+}
+
 BootState BuildUpdateSwitch(const std::optional<BootState>& current,
                             const SlotImage& newImage) noexcept {
     const Slot target = UpdateTargetSlot(current);

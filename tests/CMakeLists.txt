@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Host unit tests for the Circle-free code in core/. Driven by the top-level
-# Makefile: `make test` and `make coverage`.
+# Host build: unit tests for the Circle-free code in core/ and the host tools
+# that use it. Driven by the top-level Makefile: `make test`, `make coverage`
+# and `make image` (target pedal_image).
 
 cmake_minimum_required(VERSION 3.20)
 project(PedalTemplateHostTests LANGUAGES CXX)
@@ -72,6 +73,15 @@ endif()
 
 enable_testing()
 add_test(NAME pedal_tests COMMAND pedal_tests)
+
+# --- host tools -------------------------------------------------------------
+
+# Helper of the SD card image builder (tools/mkimage/mkimage.sh).
+add_executable(pedal_image "${PEDAL_REPO_ROOT}/tools/mkimage/pedal_image.cpp")
+target_link_libraries(pedal_image PRIVATE pedal_core pedal_options)
+if(PEDAL_COVERAGE)
+    target_link_options(pedal_image PRIVATE --coverage)
+endif()
 
 # --- coverage ---------------------------------------------------------------
 

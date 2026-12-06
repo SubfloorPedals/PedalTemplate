@@ -30,16 +30,19 @@ toolchain/           compiler and Raspberry Pi firmware (not in git)
 | macOS on Intel, Windows | no (Arm publishes no matching compiler build) |
 
 Tools: `git`, `curl`, `tar`, GNU `make`, CMake 3.20 or later, and a host C++
-compiler with C++23 support for the unit tests. On Linux, also `xz`.
+compiler with C++23 support for the unit tests and the image tool. On Linux,
+also `xz`. `make image` needs [mtools](https://www.gnu.org/software/mtools/)
+(Debian/Ubuntu: `apt install mtools`).
 
 On macOS, circle-stdlib's `configure` needs a newer bash and GNU getopt than
-macOS ships:
+macOS ships, and mtools comes from Homebrew too:
 
 ```sh
-brew install bash gnu-getopt
+brew install bash gnu-getopt mtools
 ```
 
-The Makefile finds both through Homebrew; you don't need to change your `PATH`.
+The Makefile finds bash and getopt through Homebrew; you don't need to change
+your `PATH`.
 
 ## Getting started
 
@@ -90,13 +93,13 @@ and audio.
 |---|---|
 | `make toolchain` | Install or verify the pinned compiler and Raspberry Pi firmware |
 | `make circle-stdlib` | Configure circle-stdlib (`RASPPI=3`, AArch64) and build it |
-| `make bootloader` | Build `kernel8.img` (not implemented yet) |
+| `make bootloader` | Build the bootloader `bootloader/kernel8.img` |
 | `make app EFFECT=passthrough` | Build `app.bin` for an effect (not implemented yet) |
-| `make image` | Build the SD card image (not implemented yet) |
+| `make image` | Build the SD card image `build/pedal.img` (`APP_BIN=<file>` picks the app image) |
 | `make spike` | Build the Codec Zero bring-up spike as an SD card folder ([docs/dev/codec-zero.md](docs/dev/codec-zero.md)) |
 | `make test` | Build and run the host unit tests |
 | `make coverage` | Run the host tests and fail below 80 % line coverage of `core/` |
-| `make clean` | Remove `build/` |
+| `make clean` | Remove `build/` (except the bootloader's circle-stdlib tree) |
 | `make distclean` | Also remove circle-stdlib's build and configuration |
 
 ## License

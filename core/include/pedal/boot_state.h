@@ -172,6 +172,11 @@ enum class ImageCheck : std::uint8_t {
 
 // --- record builders --------------------------------------------------------
 
+// Record of a freshly built card image (image tool): slot A active and
+// confirmed, both slots holding the same image, so either one boots. Both
+// copies get this record; sequence 1.
+[[nodiscard]] BootState BuildInitialBootState(const SlotImage& image) noexcept;
+
 // The slot an update writes: the inactive one. Without a boot state, slot A
 // (the bootloader then tries A first).
 [[nodiscard]] constexpr Slot UpdateTargetSlot(const std::optional<BootState>& current) noexcept {

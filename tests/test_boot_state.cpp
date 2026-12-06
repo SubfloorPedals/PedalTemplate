@@ -464,3 +464,23 @@ TEST_CASE("a rollback whose record cannot be written still boots the previous sl
     CHECK(decision.order == std::array{Slot::A, Slot::B});
     CHECK_FALSE(decision.recordToWrite.has_value());
 }
+
+TEST_CASE("a fresh card image boots slot A confirmed, with slot B as identical fallback") {
+    constexpr SlotImage kImage{.size = 123456, .crc32 = 0xCAFE'F00DU, .version = 0};
+    const BootState initial = pedal::BuildInitialBootState(kImage);
+    CHECK(initial.sequence == 1);
+    CHECK(initial.Image(Slot::A) == kImage);
+    CHECK(initial.Image(Slot::B) == kImage);
+
+    // Both copies hold the record; the bootloader then boots A without writing.
+    const BootStateRecord record = EncodeBootState(initial);
+    const auto selected = pedal::SelectBootState(DecodeBootState(record), DecodeBootState(record));
+    REQUIRE(selected.has_value());
+    CHECK(selected->state == initial);
+    const BootDecision decision = pedal::DecideBoot(selected);
+    CHECK(decision.reason == BootReason::Confirmed);
+    CHECK(decision.order == std::array{Slot::A, Slot::B});
+    CHECK(decision.verifyAgainstRecord);
+    CHECK_FALSE(decision.startWatchdog);
+    CHECK_FALSE(decision.recordToWrite.has_value());
+}

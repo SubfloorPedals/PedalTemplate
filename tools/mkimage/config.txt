@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Raspberry Pi firmware configuration on partition 1 of the pedal's SD card,
+# copied by tools/mkimage/mkimage.sh. The firmware loads the bootloader
+# (kernel8.img), which picks slot A or B from the boot-state record. The pedal
+# never rewrites this file: switching slots happens in the record (design D2).
+
+[pi02]
+# AArch64 Circle kernel, linked for the load address 0x80000 (as Circle's
+# boot/config64.txt).
+arm_64bit=1
+kernel=kernel8.img
+kernel_address=0x80000
+initial_turbo=0
+
+[all]

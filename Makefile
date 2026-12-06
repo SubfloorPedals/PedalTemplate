@@ -6,7 +6,8 @@
 #   make circle-stdlib  configure and build circle-stdlib (Circle, newlib)
 #   make bootloader     build kernel8.img (own single-core circle-stdlib tree)
 #   make app            build app.bin for EFFECT (default: passthrough)
-#   make image          build the SD card image
+#   make image          build the SD card image build/pedal.img
+#                       (APP_BIN=<file> overrides the app image; needs mtools)
 #   make spike          Codec Zero bring-up spike as an SD card folder
 #                       (SPIKE_CLOCK=codec-master|pi-master,
 #                        SPIKE_TEST=probe|codec-loopback|tone|pi-loopback)
@@ -59,6 +60,13 @@ STDLIB_ENV := env PATH="$(STDLIB_PATH)"
 BUILD_DIR          ?= $(REPO_ROOT)/build
 HOST_BUILD_DIR     := $(BUILD_DIR)/host
 COVERAGE_BUILD_DIR := $(BUILD_DIR)/coverage
+TOOLS_BUILD_DIR    := $(BUILD_DIR)/tools
+
+# SD card image (task group 11): tools/mkimage/mkimage.sh with the host
+# helper pedal_image, built from the host CMake project without sanitizers.
+IMAGE            := $(BUILD_DIR)/pedal.img
+APP_BIN          ?= $(BUILD_DIR)/app/app.bin
+PEDAL_IMAGE_TOOL := $(TOOLS_BUILD_DIR)/pedal_image
 
 # The bootloader needs a single-core Circle (EnableChainBoot refuses
 # multi-core), the app a multi-core one, and ARM_ALLOW_MULTI_CORE is compiled
@@ -94,10 +102,10 @@ CXX_SOURCES  := $(shell find $(SOURCE_DIRS) -type f \( -name '*.c' -o -name '*.c
                   ! -path '*/bootloader/fatfs/ff.[ch]' ! -path '*/bootloader/fatfs/diskio.h')
 # clang-tidy needs compile commands; for now only the host build provides them.
 # Headers are checked through the files that include them (.clang-tidy).
-TIDY_SOURCES := $(filter $(REPO_ROOT)/core/% $(REPO_ROOT)/tests/%,$(filter %.c %.cpp,$(CXX_SOURCES)))
+TIDY_SOURCES := $(filter $(REPO_ROOT)/core/% $(REPO_ROOT)/tests/% $(REPO_ROOT)/tools/%,$(filter %.c %.cpp,$(CXX_SOURCES)))
 
 .PHONY: all help toolchain stdlib-tools circle-stdlib circle-stdlib-boot bootloader app image \
-        spike test coverage lint format clean distclean
+        image-tool spike test coverage lint format clean distclean
 
 all: image
 
@@ -153,8 +161,15 @@ bootloader: circle-stdlib-boot
 app: circle-stdlib
 	@echo "app ($(EFFECT)): not implemented yet"
 
-image: bootloader app
-	@echo "image: not implemented yet"
+image-tool:
+	$(CMAKE) -S $(REPO_ROOT)/tests -B $(TOOLS_BUILD_DIR) -DCMAKE_BUILD_TYPE=Release -DPEDAL_SANITIZE=OFF >/dev/null
+	$(CMAKE) --build $(TOOLS_BUILD_DIR) --target pedal_image --parallel
+
+# Flash build/pedal.img to the SD card as a whole (dd, Raspberry Pi Imager).
+image: toolchain bootloader app image-tool
+	$(REPO_ROOT)/tools/mkimage/mkimage.sh --output $(IMAGE) \
+	    --bootloader $(REPO_ROOT)/bootloader/kernel8.img --app $(APP_BIN) \
+	    --tool $(PEDAL_IMAGE_TOOL)
 
 # Copy the contents of $(SPIKE_SDCARD) to a FAT32-formatted SD card.
 spike: circle-stdlib

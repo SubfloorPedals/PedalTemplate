@@ -121,15 +121,15 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 11. SD card image tooling
 
-- [ ] 11.1 Write `tools/mkimage` script that creates an image with an MBR and four 4 MiB-aligned FAT32 partitions sized 64, 64, 64 and 256 MiB
-- [ ] 11.2 Format partition 1 with 16384 reserved sectors and copy `config.txt` and bootloader `kernel8.img`
-- [ ] 11.3 Copy the firmware files from `$PEDAL_TOOLCHAIN/rpi-firmware/<tag>/` (tag from `tools/toolchain.lock`) after checking each SHA-256; fail with a hint to run the setup script if missing or altered
-- [ ] 11.4 Write `config.txt` with `arm_64bit=1` and `kernel=kernel8.img` for `[pi02]`
-- [ ] 11.5 Copy `app.bin` into partitions 2 and 3
-- [ ] 11.6 Add a small host tool that writes an initial boot-state record (slot A active, both CRCs) into both copies
-- [ ] 11.7 Write a default settings file into partition 4
-- [ ] 11.8 Add a host check that verifies the image layout (offsets, FS types, reserved sectors untouched by files)
-- [ ] 11.9 Hook the tooling into `make image`
+- [x] 11.1 Write `tools/mkimage` script that creates an image with an MBR and four 4 MiB-aligned FAT32 partitions sized 64, 64, 64 and 256 MiB
+- [x] 11.2 Format partition 1 with 16384 reserved sectors and copy `config.txt` and bootloader `kernel8.img`
+- [x] 11.3 Copy the firmware files from `$PEDAL_TOOLCHAIN/rpi-firmware/<tag>/` (tag from `tools/toolchain.lock`) after checking each SHA-256; fail with a hint to run the setup script if missing or altered
+- [x] 11.4 Write `config.txt` with `arm_64bit=1` and `kernel=kernel8.img` for `[pi02]`
+- [x] 11.5 Copy `app.bin` into partitions 2 and 3
+- [x] 11.6 Add a small host tool that writes an initial boot-state record (slot A active, both CRCs) into both copies
+- [x] 11.7 Write a default settings file into partition 4
+- [x] 11.8 Add a host check that verifies the image layout (offsets, FS types, reserved sectors untouched by files)
+- [x] 11.9 Hook the tooling into `make image`
 
 ## 12. Framework: startup skeleton
 
