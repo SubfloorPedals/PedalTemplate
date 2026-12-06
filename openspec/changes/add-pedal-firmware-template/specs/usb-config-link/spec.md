@@ -25,8 +25,23 @@ Every request from the host SHALL receive exactly one response with the same req
 - **WHEN** the host sends a request type the firmware does not know
 - **THEN** the pedal answers with an "unsupported" error and stays connected
 
+### Requirement: Device identification on connect
+The pedal SHALL carry a 64-bit device ID. Its upper 32 bits SHALL hold the vendor and its lower 32 bits the device type (`0xmmmmmmmmdddddddd`). The device ID SHALL be a build-time constant. When the host opens the serial port, the pedal SHALL send one unsolicited identification message carrying the device ID and the protocol version, so the companion app knows which pedal is connected before it sends a request. In JSON payloads the device ID SHALL be written as a string of `0x` followed by exactly 16 hexadecimal digits, because JSON numbers lose precision above 2^53 in common parsers.
+
+#### Scenario: Companion app opens the port
+- **WHEN** the companion app opens the pedal's serial port
+- **THEN** the first frame the pedal sends is the identification message, for example with device ID `"0x0000123400000001"` for vendor `0x00001234` and device type `0x00000001`
+
+#### Scenario: App reconnects
+- **WHEN** the companion app closes the serial port and opens it again while the pedal keeps running
+- **THEN** the pedal sends the identification message again
+
+#### Scenario: Identification message is missed
+- **WHEN** the app opened the port before the pedal finished starting and did not receive the identification message
+- **THEN** it gets the same device ID from the device information request
+
 ### Requirement: Device information
-The pedal SHALL answer a device information request with the framework version, the protocol version, the effect name and version, the active slot and the settings schema version.
+The pedal SHALL answer a device information request with the device ID, the framework version, the protocol version, the effect name and version, the active slot and the settings schema version.
 
 #### Scenario: Companion app connects
 - **WHEN** the companion app sends a device information request

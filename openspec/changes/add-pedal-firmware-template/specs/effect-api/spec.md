@@ -43,6 +43,17 @@ When the settings change at runtime (from the USB link or a control), the framew
 - **WHEN** the host writes new effect settings while the effect is processing
 - **THEN** the current block finishes with the old settings and the next block uses the new settings
 
+### Requirement: Device identity declaration
+An effect SHALL declare the pedal's device ID as a compile-time constant of the effect class: a 32-bit vendor and a 32-bit device type, combined into the 64-bit device ID that the USB link reports. Vendor `0x00000000` SHALL be reserved for development builds; the template's passthrough effect SHALL use vendor `0x00000000` and device type `0x00000001`.
+
+#### Scenario: Device ID reported to the host
+- **WHEN** an effect declares vendor `0x00001234` and device type `0x00000002`
+- **THEN** the pedal reports the device ID `0x0000123400000002` on the USB link
+
+#### Scenario: Missing device ID
+- **WHEN** an effect does not declare a device ID
+- **THEN** the build fails with a message naming the missing declaration
+
 ### Requirement: Compile-time hardware declaration
 An effect SHALL declare its hardware as a compile-time constant of the effect class: the GPIO of the bypass relay, the GPIO of the bypass footswitch, the optional GPIO of the status LED, its physical controls, and its optional display. The framework SHALL read this declaration without constructing the effect. The build SHALL fail when the declaration uses a pin the Codec Zero uses, uses a pin twice, puts the relay on a pin outside BCM GPIO 9 to 27, or assigns a pin of a declared bus (SPI0, GPIO 7 to 11, when an MCP3008 or an SPI display is declared) to anything else.
 

@@ -15,16 +15,17 @@
 - [x] 1.13 Add coverage build (`make coverage`) using gcov/llvm-cov over `core/` with an 80% line threshold
 - [x] 1.14 Add a shared header `core/include/pedal/limits.h` defining `KERNEL_MAX_SIZE`, sector numbers of the boot-state copies and partition indices
 
-## 2. DA7213 bring-up spike (hardware)
+## 2. DA7212 bring-up spike
 
-- [ ] 2.1 Collect the DA7213 datasheet register map and the Codec Zero pin usage (I2C, I2S, onboard button and LEDs) into `docs/dev/codec-zero.md`
-- [ ] 2.2 Write a minimal Circle test app that probes I2C address 0x1A and reads the DA7213 chip ID registers
-- [ ] 2.3 Add the power-up and digital audio interface register sequence to the test app
-- [ ] 2.4 Configure clock roles (try Pi as I2S master with DA7213 PLL locked to BCLK) and record which mode locks at 48 kHz
-- [ ] 2.5 Route AUX in → ADC → DAC → AUX out in the test app and verify analog passthrough by ear or with a scope
-- [ ] 2.6 Start Circle's I2S device without controller auto-probe and play a 1 kHz test tone through the DA7213
-- [ ] 2.7 Record the final register sequence, clock mode and findings in `docs/dev/codec-zero.md`
-- [ ] 2.8 Pick the passthrough effect's default pin assignment (relay in GPIO 9–27, footswitch, status LED, MCP3008 chip select) from pins free on the Codec Zero and record it
+Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, recorded results) is tracked in the change `hardware-tests`.
+
+- [x] 2.1 Collect the DA7212 datasheet register map and the Codec Zero pin usage (I2C, I2S, onboard button and LEDs) into `docs/dev/codec-zero.md`
+- [x] 2.2 Write a minimal Circle test app that probes I2C address 0x1A and identifies the DA7212 by its register defaults after a soft reset (the chip has no ID register)
+- [x] 2.3 Add the power-up and digital audio interface register sequence to the test app
+- [x] 2.4 Add both clock roles to the test app, selected in `cmdline.txt`: the codec as I2S master with its PLL on the onboard MCLK, and the Pi as master with the codec PLL in sample-rate-matching mode
+- [x] 2.5 Add the routing AUX in → ADC → DAC → AUX out to the test app
+- [x] 2.6 Start Circle's I2S device without controller auto-probe and add a 1 kHz test tone
+- [x] 2.7 Pick the passthrough effect's default pin assignment (relay in GPIO 9–27, footswitch, status LED, MCP3008 chip select) from pins free on the Codec Zero and record it
 
 ## 3. Core: checksums
 
@@ -61,6 +62,8 @@
 - [ ] 6.4 Implement the frame codec (type, flags, request id, payload, CRC32)
 - [ ] 6.5 Write tests for a streaming decoder that resynchronizes after garbage bytes
 - [ ] 6.6 Implement the streaming frame decoder with a fixed-size buffer
+- [ ] 6.7 Write tests for `DeviceId`: 64-bit value from vendor and device type, and formatting as `0x` plus 16 hex digits
+- [ ] 6.8 Implement `DeviceId` in `core/` (constexpr, allocation-free formatting into a fixed buffer)
 
 ## 7. Core: settings envelope
 
@@ -149,9 +152,9 @@
 
 ## 14. Framework: audio
 
-- [ ] 14.1 Implement `CDA7213SoundController` from the spike's register sequence (init, routing, volume)
-- [ ] 14.2 Add mute and volume ramp control to the DA7213 controller
-- [ ] 14.3 Create the I2S sound device without controller auto-probe and attach the DA7213 controller
+- [ ] 14.1 Implement `CDA7212SoundController` from the register sequence verified in the change `hardware-tests` (`docs/dev/codec-zero.md`): init, routing, volume
+- [ ] 14.2 Add mute and volume ramp control to the DA7212 controller
+- [ ] 14.3 Create the I2S sound device without controller auto-probe and attach the DA7212 controller
 - [ ] 14.4 Allocate read and write queues (depth 2 blocks) at 48 kHz, 64 frames
 - [ ] 14.5 Implement the core 1 audio loop: read block, convert to float, process, convert back, write block
 - [ ] 14.6 Count processed blocks and dropouts for the watchdog and for diagnostics
@@ -163,15 +166,16 @@
 - [ ] 15.2 Define `EffectBase` and the `Effect<TSettings>` template with the hooks from design D8
 - [ ] 15.3 Implement `PEDAL_REGISTER_EFFECT` so zero or two registrations fail the build
 - [ ] 15.4 Write the Codec Zero reserved-pin table as a `constexpr` list (from task 2.1)
-- [ ] 15.5 Implement the `consteval` hardware validator (duplicates, Codec Zero pins, relay in 9–27, SPI0 overlap) and call it from `PEDAL_REGISTER_EFFECT`
-- [ ] 15.6 Add negative compile tests (`try_compile`) proving each validator rule fails the build
-- [ ] 15.7 Implement the type-erased `SettingsCodec` built from Glaze for `TSettings`
-- [ ] 15.8 Implement the schema check and `Migrate` call on load
-- [ ] 15.9 Implement the triple buffer for live settings and the block-boundary `OnSettings` call
-- [ ] 15.10 Write host tests for the triple buffer handoff (no torn reads, no reuse while in use)
-- [ ] 15.11 Implement `PassthroughEffect` with a `level` setting (default 1.0) and the default `kHardware` from task 2.8
-- [ ] 15.12 Write a host test that passthrough output equals input at default level
-- [ ] 15.13 Hand stored settings to the effect before `Init` in the startup sequence
+- [ ] 15.5 Require `kDeviceId` on every registered effect so a missing declaration fails the build, and add it to the negative compile tests
+- [ ] 15.6 Implement the `consteval` hardware validator (duplicates, Codec Zero pins, relay in 9–27, SPI0 overlap) and call it from `PEDAL_REGISTER_EFFECT`
+- [ ] 15.7 Add negative compile tests (`try_compile`) proving each validator rule fails the build
+- [ ] 15.8 Implement the type-erased `SettingsCodec` built from Glaze for `TSettings`
+- [ ] 15.9 Implement the schema check and `Migrate` call on load
+- [ ] 15.10 Implement the triple buffer for live settings and the block-boundary `OnSettings` call
+- [ ] 15.11 Write host tests for the triple buffer handoff (no torn reads, no reuse while in use)
+- [ ] 15.12 Implement `PassthroughEffect` with a `level` setting (default 1.0) and the default `kHardware` from task 2.7 and `kDeviceId` vendor `0x00000000`, device type `0x00000001`
+- [ ] 15.13 Write a host test that passthrough output equals input at default level
+- [ ] 15.14 Hand stored settings to the effect before `Init` in the startup sequence
 
 ## 16. Controls
 
@@ -199,13 +203,15 @@
 - [ ] 18.1 Enable the CDC gadget with the pid.codes test VID/PID set in `Config.mk`
 - [ ] 18.2 Feed received bytes into the core streaming frame decoder on core 0
 - [ ] 18.3 Implement the request dispatcher with "unsupported" and malformed-frame errors
-- [ ] 18.4 Implement the device information request
-- [ ] 18.5 Implement settings get (current payload as JSON)
-- [ ] 18.6 Implement settings put: validate, apply live, schedule save; return error location on failure
-- [ ] 18.7 Implement the control description request
-- [ ] 18.8 Implement log download in chunks
-- [ ] 18.9 Implement the reboot request (flushes settings first)
-- [ ] 18.10 Write a Python host script in `tools/` that sends each request and prints responses, for bench testing
+- [ ] 18.4 Implement the device information request, including the device ID
+- [ ] 18.5 Check whether Circle's CDC gadget reports the host's DTR (`SET_CONTROL_LINE_STATE`); add the notification if it does not
+- [ ] 18.6 Send the `hello` frame (request id 0, device ID, protocol version) each time the host opens the port
+- [ ] 18.7 Implement settings get (current payload as JSON)
+- [ ] 18.8 Implement settings put: validate, apply live, schedule save; return error location on failure
+- [ ] 18.9 Implement the control description request
+- [ ] 18.10 Implement log download in chunks
+- [ ] 18.11 Implement the reboot request (flushes settings first)
+- [ ] 18.12 Write a Python host script in `tools/` that sends each request and prints responses, for bench testing
 
 ## 19. Presets
 
@@ -238,7 +244,7 @@
 - [ ] 21.1 Define the `Canvas` interface (size, format, clear, pixel, line, rect, text)
 - [ ] 21.2 Implement a 1-bit framebuffer canvas and an RGB565 canvas
 - [ ] 21.3 Wrap one Circle addon driver (SSD1306 on I2C) behind the display service
-- [ ] 21.4 Add the I2C bus mutex shared with the DA7213 controller
+- [ ] 21.4 Add the I2C bus mutex shared with the DA7212 controller
 - [ ] 21.5 Run the render loop on core 2 at the effect's rate, capped at 30 fps
 - [ ] 21.6 Implement framework status screens (update progress, fault)
 - [ ] 21.7 Compile the display service only when the effect declares a display
@@ -264,6 +270,6 @@
 
 - [ ] 23.1 Write `README.md`: hardware list, wiring (input buffer, relay driver, footswitch, LED, MCP3008), build, flash, update
 - [ ] 23.2 Write `docs/dev/effect-authoring.md`: creating an effect, settings struct, `kHardware` pin assignment and its build-time checks, controls, display, how presets use the settings type
-- [ ] 23.3 Write `docs/dev/usb-protocol.md`: framing, message types (including presets), payloads, error codes
+- [ ] 23.3 Write `docs/dev/usb-protocol.md`: framing, message types (including presets and the `hello` message), device ID layout, payloads, error codes
 - [ ] 23.4 Update `CLAUDE.md` with build, flash and test commands
 - [ ] 23.5 Document licensing for effect authors (template sources Apache-2.0; distributed firmware binaries link Circle and fall under GPL-3.0) and the USB VID/PID allocation note

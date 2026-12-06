@@ -8,14 +8,14 @@ The framework SHALL configure the bypass relay GPIO, taken from the effect's com
 - **THEN** the relay stays unpowered and the signal path stays in bypass until the framework decides otherwise
 
 ### Requirement: Initialization order
-The framework SHALL initialize in this order: Circle core services (interrupts, timer, logger), relay GPIO, watchdog servicing, SD card and partition 4 file system, settings load, I2C and the Codec Zero (DA7213) codec, I2S audio stream, controls, optional display, effect initialization, audio processing start, USB link. The effect's processing function SHALL NOT be called before the codec and I2S stream are initialized.
+The framework SHALL initialize in this order: Circle core services (interrupts, timer, logger), relay GPIO, watchdog servicing, SD card and partition 4 file system, settings load, I2C and the Codec Zero (DA7212) codec, I2S audio stream, controls, optional display, effect initialization, audio processing start, USB link. The effect's processing function SHALL NOT be called before the codec and I2S stream are initialized.
 
 #### Scenario: Effect sees a ready audio path
 - **WHEN** the effect's processing function is called for the first time
 - **THEN** the codec has been configured and the I2S stream is running
 
 #### Scenario: Codec initialization fails
-- **WHEN** the DA7213 does not respond on I2C or rejects its configuration
+- **WHEN** the DA7212 does not respond on I2C or rejects its configuration
 - **THEN** the framework logs the error, keeps the pedal in bypass, does not start audio processing, and still starts the USB link so the host can read the log and update the firmware
 
 ### Requirement: Settings handoff before processing

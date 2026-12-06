@@ -19,7 +19,7 @@ The display service SHALL give the effect a drawing surface independent of the d
 - **THEN** the text appears on the display after the frame is pushed
 
 ### Requirement: Rendering never blocks audio
-Rendering and display bus transfers SHALL run on a non-audio core at a rate the effect chooses, capped at 30 frames per second. A display on the I2C bus shared with the DA7213 SHALL use bus access serialized with codec control.
+Rendering and display bus transfers SHALL run on a non-audio core at a rate the effect chooses, capped at 30 frames per second. A display on the I2C bus shared with the DA7212 SHALL use bus access serialized with codec control.
 
 #### Scenario: Slow SPI display
 - **WHEN** pushing a frame takes 20 ms

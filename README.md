@@ -93,6 +93,7 @@ and audio.
 | `make bootloader` | Build `kernel8.img` (not implemented yet) |
 | `make app EFFECT=passthrough` | Build `app.bin` for an effect (not implemented yet) |
 | `make image` | Build the SD card image (not implemented yet) |
+| `make spike` | Build the Codec Zero bring-up spike as an SD card folder ([docs/dev/codec-zero.md](docs/dev/codec-zero.md)) |
 | `make test` | Build and run the host unit tests |
 | `make coverage` | Run the host tests and fail below 80 % line coverage of `core/` |
 | `make clean` | Remove `build/` |

@@ -6,10 +6,10 @@ Every guitar effect pedal built on a Raspberry Pi Zero 2 WH and a Raspberry Pi C
 
 - Fixed four-partition SD card layout (Boot, Slot A, Slot B 64 MiB each; Settings 256 MiB) with strict write-access rules.
 - Small Circle-built bootloader (`kernel8.img`) that reads a redundant, checksummed boot-state record from a raw sector on partition 1, verifies `app.bin` in the selected slot and chainloads it, with fallback to the other slot. It touches no GPIO and reports over UART.
-- Framework that initializes the Pi, the Codec Zero (DA7213) and the I/O, loads settings from partition 4 and hands them to the effect, all before effect code runs in the processing loop.
+- Framework that initializes the Pi, the Codec Zero (DA7212) and the I/O, loads settings from partition 4 and hands them to the effect, all before effect code runs in the processing loop.
 - Effect API: audio callback, a registered settings struct serialized to JSON with Glaze, and a compile-time hardware declaration (pins, switches, encoders, potentiometers via MCP3008). Default effect: passthrough.
 - Power-loss-safe JSON settings, named per-song presets and logs on partition 4.
-- USB link (CDC serial gadget) to a companion app for settings, presets and firmware updates.
+- USB link (CDC serial gadget) to a companion app for settings, presets and firmware updates. On connect the pedal sends a 64-bit device ID (32-bit vendor, 32-bit device type) so the app knows which pedal it talks to.
 - A/B update: write the inactive slot, verify, then switch the boot state; the new slot runs on trial until it confirms a healthy boot.
 - Relay-based true bypass toggled by a momentary footswitch; an unpowered relay means bypass.
 - Optional display abstraction.
@@ -45,4 +45,4 @@ None (no existing specs).
 - New code: bootloader, framework, default effect, host tests, build and image tooling.
 - Dependencies: Circle (AArch64), circle-stdlib (standard library for Glaze), Glaze (C++23, GCC 13+), Circle's FatFs addon and USB gadget drivers.
 - Hardware: Pi Zero 2 WH, Codec Zero behind an external input buffer, DPDT signal relay with transistor driver, momentary footswitch, optional encoders, MCP3008 potentiometers and display.
-- Circle has no driver for the Codec Zero's DA7213 codec; the framework must provide one.
+- Circle has no driver for the Codec Zero's DA7212 codec; the framework must provide one.

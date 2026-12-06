@@ -4,7 +4,7 @@ The repository holds requirements only ([docs/dev/requirements.md](../../../docs
 
 Target and constraints:
 
-- **Hardware.** Raspberry Pi Zero 2 WH (BCM2710A1, 4× Cortex-A53, 512 MB RAM) with a Raspberry Pi Codec Zero HAT (Dialog DA7213 codec on I2C address 0x1A, audio over I2S). There is one USB data port, a DPDT signal relay for true bypass and a momentary footswitch. Optional parts: rotary encoders, potentiometers read through an MCP3008 ADC on SPI0, and a display. An external high-impedance input buffer (op-amp or JFET, about 1 MΩ) sits in front of the Codec Zero's line-level AUX input, so the firmware assumes line level throughout. Each effect chooses its own pin assignment (D8).
+- **Hardware.** Raspberry Pi Zero 2 WH (BCM2710A1, 4× Cortex-A53, 512 MB RAM) with a Raspberry Pi Codec Zero HAT (Dialog DA7212 codec on I2C address 0x1A, clocked by an onboard 11.2896 MHz MCLK, audio over I2S). There is one USB data port, a DPDT signal relay for true bypass and a momentary footswitch. Optional parts: rotary encoders, potentiometers read through an MCP3008 ADC on SPI0, and a display. An external high-impedance input buffer (op-amp or JFET, about 1 MΩ) sits in front of the Codec Zero's line-level AUX input, so the firmware assumes line level throughout. Each effect chooses its own pin assignment (D8).
 - **Software.** Bare metal on Circle, AArch64 build (`RASPPI = 3`, which covers the Zero 2 W). No Linux.
 - **Boot ROM limits.** The BCM2710 boot ROM and GPU firmware read only the first FAT partition of an MBR-partitioned card and load `kernel8.img` from it. That is why a chainloading bootloader is needed to get A/B slots.
 - **Circle facts the design relies on** (checked against Circle sources):
@@ -12,7 +12,7 @@ Target and constraints:
   - `KERNEL_MAX_SIZE` defaults to 2 MiB in plain Circle; circle-stdlib's `configure` passes 4 MiB (`--kernel-max-size`, default 4). The template uses 4 MiB, set once as `PEDAL_KERNEL_MAX_SIZE_MB` in `core/include/pedal/limits.h` and passed to `configure` by the top-level Makefile.
   - `CBcmWatchdog` allows at most 15 s.
   - USB gadget drivers exist for serial CDC, MSD and MIDI. There is no OTG: the port works in gadget mode or host mode, not both.
-  - Sound controllers exist only for PCM512x and WM8960, not for DA7213.
+  - Sound controllers exist only for PCM512x and WM8960, not for DA7212.
   - The display addon provides drivers for SSD1306/1309, ST7789, ILI9341 and HD44780.
 - **Glaze** needs C++23 (GCC 13+), which Circle's recommended toolchain (Arm GNU GCC 15.2.Rel1, the version Circle Step51.1.1 and circle-stdlib v21 are tested with) meets, and a hosted standard library. Circle alone has none, so the template builds on **circle-stdlib** (Circle plus newlib plus libstdc++).
 
@@ -38,7 +38,7 @@ Stakeholders: effect authors, who want to touch as little framework code as poss
 ```
 bootloader/          Circle app → kernel8.img (single core)
 framework/           Circle-dependent framework, linked into app.bin
-  audio/             I2S stream, DA7213 controller, audio core loop
+  audio/             I2S stream, DA7212 controller, audio core loop
   io/                relay, footswitch, status LED, controls, MCP3008 driver
   storage/           FatFs volumes, write policy, settings store, presets, logger
   usb/               CDC gadget link
@@ -51,6 +51,7 @@ effects/passthrough/ default effect
 tests/               host unit tests (CMake + doctest), coverage via gcov/llvm-cov
 tools/mkimage/       SD card image builder
 tools/setup-toolchain.sh, tools/toolchain.lock   toolchain provisioning (D15)
+spikes/codec-zero/   hardware bring-up spike for the codec (throwaway Circle app, `make spike`)
 external/            circle-stdlib (submodule, pins Circle), glaze (submodule)
 toolchain/           not in git: compiler + Raspberry Pi firmware, created by setup-toolchain.sh
 ```
@@ -188,7 +189,7 @@ sequenceDiagram
     C0->>C0: relay GPIO from Effect::kHardware = low (bypass), watchdog service
     C0->>C0: EMMC, mount partition 4, load settings
     C0->>FX: construct, receive settings (before Init)
-    C0->>C0: I2C, DA7213 config, I2S start
+    C0->>C0: I2C, DA7212 config, I2S start
     C0->>C0: controls, optional display
     C0->>FX: Init(settings, context)
     C0->>C1: start audio loop
@@ -205,11 +206,18 @@ sequenceDiagram
 - The audio loop uses Circle's sound queue API: input through the read queue, output through the write queue, depth 2 blocks. Defaults: 48 kHz, 64 frames per block (about 1.3 ms), tunable at build time. Samples are converted between the codec's integer format and float at the effect boundary.
 - *Alternative: process inside the I2S DMA interrupt on core 0.* Lowest latency, but USB and SD interrupts on the same core would cause dropouts. Rejected.
 
-### D7. DA7213 sound controller
+### D7. DA7212 sound controller
 
-The framework adds a `CDA7213SoundController` that configures the codec over I2C: power-up, PLL, digital audio interface format, routing of line input to ADC and DAC to line output, volumes, and a mute control used for click suppression. The I2S device is created without automatic controller probing. This matters because the WM8960 also sits at I2C address 0x1A, so a probe could write WM8960 registers to the DA7213.
+The framework adds a `CDA7212SoundController` that configures the codec over I2C: power-up, PLL, digital audio interface format, routing of line input to ADC and DAC to line output, volumes, and a mute control used for click suppression. The I2S device is created without automatic controller probing. This matters because the WM8960 also sits at I2C address 0x1A, so a probe could write WM8960 registers to the DA7212.
 
-The register sequence is derived from the DA7213 datasheet and cross-checked against Raspberry Pi's Codec Zero configuration. Clock roles (Pi as I2S master with the DA7213 PLL locked to BCLK, or the reverse) are settled in a spike task before the driver is finished.
+The Codec Zero carries a DA7212, as Raspberry Pi's product brief and its Linux support state; earlier drafts of this change said DA7213. The DA7212 has no chip ID register, so the controller identifies it by its register defaults after a soft reset.
+
+Every DA7212 clock mode needs MCLK, which the board supplies from an onboard 11.2896 MHz oscillator. Two clock arrangements are possible at 48 kHz:
+
+- the codec as I2S clock master, its PLL generating the 12.288 MHz system clock from MCLK (Raspberry Pi's Linux driver runs the board this way);
+- the Pi as clock master, the codec PLL in sample-rate-matching mode following the Pi's word clock.
+
+The spike (task group 2) supports both; the change `hardware-tests` runs it on hardware, codec-master first, and records the working mode, the register sequence and the findings in `docs/dev/codec-zero.md`. The sound controller (task group 14) is built only after that change is complete. The sequence is derived from the DA7212 datasheet and cross-checked against Raspberry Pi's Codec Zero configuration.
 
 ### D8. Effect API
 
@@ -220,6 +228,12 @@ struct AudioBlock {                       // 32-bit float, -1.0..1.0
     const float* in[2];
     float*       out[2];
     std::size_t  frames;
+};
+
+struct DeviceId {                         // reported on the USB link (D11)
+    std::uint32_t vendor;                 // 0x00000000: development builds
+    std::uint32_t deviceType;
+    constexpr std::uint64_t Value() const { return (std::uint64_t{vendor} << 32) | deviceType; }
 };
 
 struct Hardware {                         // compile-time pin assignment, one per effect
@@ -236,6 +250,7 @@ class Effect : public EffectBase {
 public:
     using Settings = TSettings;           // must expose `static constexpr unsigned schema`
     // Each derived effect defines: static constexpr Hardware kHardware{...};
+    //                              static constexpr DeviceId kDeviceId{...};
     virtual void Init(const Settings&, const EffectContext&) = 0;     // core 0, may allocate
     virtual void OnSettings(const Settings&) noexcept {}              // core 1, block boundary
     virtual void Process(AudioBlock&, const ControlValues&) noexcept = 0;  // core 1
@@ -300,7 +315,14 @@ The link uses Circle's `CUSBCDCGadget`. Frames are COBS-encoded with a 0x00 deli
 - `presets.list` / `presets.get` / `presets.save` / `presets.select` / `presets.delete`
 - `update.*`
 - `log.get`
-- `reboot` During development the USB IDs are the pid.codes test VID/PID, set in `Config.mk` (`USB_GADGET_VENDOR_ID`). A pedal that ships needs its own PID.
+- `reboot`
+
+During development the USB IDs are the pid.codes test VID/PID, set in `Config.mk` (`USB_GADGET_VENDOR_ID`). A pedal that ships needs its own PID.
+
+**Device identification.** Every pedal build carries a 64-bit device ID, `0xmmmmmmmmdddddddd`: the upper 32 bits are the vendor, the lower 32 bits the device type. It comes from the effect's `kDeviceId` (D8), so one framework build can serve many pedal types and the app tells them apart without parsing names. When the host opens the port (the CDC `SET_CONTROL_LINE_STATE` request with DTR set), the pedal sends an unsolicited `hello` frame with request id 0, which is reserved for unsolicited messages: `{"device_id": "0x0000000000000001", "protocol": 1}`. The `info` response repeats the device ID, so an app that missed `hello` still gets it. The ID travels as a 16-digit hex string because JSON numbers above 2^53 lose precision in JavaScript and other double-based parsers.
+
+- *Alternative: use the USB VID/PID as the identity.* The VID/PID identifies the USB function, and during development every pedal shares the pid.codes test IDs, so the app could not tell pedal types apart. Rejected; the device ID is independent of USB.
+- *Alternative: send the ID only in the `info` response.* The app would have to probe every serial port with a request. With `hello`, it identifies a pedal by listening. Both are kept.
 
 - *Alternative: USB mass-storage gadget exposing partition 4.* The host and the firmware would both mount FAT, which corrupts it, and it would not carry updates safely. Rejected.
 - *Alternative: MIDI SysEx.* Slow and limited to 7-bit data. Rejected for the template; it can be added later on its own.
@@ -310,13 +332,13 @@ The link uses Circle's `CUSBCDCGadget`. Frames are COBS-encoded with a 0x00 deli
 - **Relay drive.** The effect's declared relay GPIO, checked at build time to be in BCM 9–27 (pull-down at reset), drives an NPN transistor or logic MOSFET, with a 100 kΩ pull-down on the base or gate, and a flyback diode across a 5 V non-latching relay coil (TQ2-5V or G6K-2F-Y 5 V).
 - **Footswitch.** Its GPIO uses a pull-up and is debounced at 20 ms.
 - **Switching sequence.**
-  - Engage: DA7213 output stays muted, the relay is energized, the framework waits the relay operate time plus 5 ms, then ramps the output up over 5 ms.
+  - Engage: DA7212 output stays muted, the relay is energized, the framework waits the relay operate time plus 5 ms, then ramps the output up over 5 ms.
   - Bypass: the output ramps down over 5 ms, then the relay is de-energized.
 - **Watchdog.** Core 0 restarts a 2 s watchdog only if core 1's block counter advanced since the last check. A hang therefore drops the relay to bypass within about 2 s.
 
 ### D13. Display
 
-The display service wraps a Circle addon display driver selected at build time and exposes a `Canvas` (an RGB565 or 1-bit framebuffer plus primitives). Rendering runs on core 2 at the rate the effect asks for, at most 30 fps. Access to the I2C bus shared with the DA7213 is serialized through one bus mutex on cores 0 and 2; core 1 never uses I2C. The framework can take over the canvas for its own status screens.
+The display service wraps a Circle addon display driver selected at build time and exposes a `Canvas` (an RGB565 or 1-bit framebuffer plus primitives). Rendering runs on core 2 at the rate the effect asks for, at most 30 fps. Access to the I2C bus shared with the DA7212 is serialized through one bus mutex on cores 0 and 2; core 1 never uses I2C. The framework can take over the canvas for its own status screens.
 
 ### D14. Presets
 
@@ -358,12 +380,12 @@ A preset is a named snapshot of the effect settings plus the control values. It 
 
 ## Risks / Trade-offs
 
-- [No Circle DA7213 driver; clock setup unknown] → Spike task first: bring up the DA7213 with passthrough and a test tone before building other features on it, and record the register sequence and clock roles.
+- [No Circle DA7212 driver; clock setup unknown] → Spike task first: bring up the DA7212 with passthrough and a test tone before building other features on it, and record the register sequence and clock roles.
 - [`app.bin` grows past the 4 MiB limit with circle-stdlib and Glaze] → Check the size in the build (fail above the limit). `KERNEL_MAX_SIZE` can be raised in whole MiB (Circle needs a multiple of 16 KiB), but the bootloader's load buffer and the update size check must use the same value, so it is defined once in a shared header.
 - [SD card corrupts data on power loss beyond the sector being written] → Copies 4 MiB apart, partitions 4 MiB-aligned, and documentation recommending industrial or power-loss-protected cards. A power-cut test jig is part of verification.
 - [Watchdog keeps running across the chainload, so a slow app startup trips it] → Trial timeout is 15 s (the hardware maximum). The framework services the watchdog early in startup. Startup time is measured in tests.
 - [Rolled-back firmware meets settings written by newer firmware] → Tolerant parsing (unknown keys ignored, missing keys default) and no saves under a new schema version while a trial is pending.
-- [License mix] → The template's own sources are Apache-2.0. Circle and circle-stdlib are GPL-3.0 and Glaze is MIT. Apache-2.0 code may be combined into a GPL-3.0 work, but not the reverse, so a distributed firmware binary (bootloader or `app.bin`) is a combined work under GPL-3.0, and its corresponding source must be offered. A `NOTICE` file and a licensing section in the README explain this to effect authors. Code is never copied from GPL-2.0-only sources such as the Linux DA7213 driver; register values come from the datasheet.
+- [License mix] → The template's own sources are Apache-2.0. Circle and circle-stdlib are GPL-3.0 and Glaze is MIT. Apache-2.0 code may be combined into a GPL-3.0 work, but not the reverse, so a distributed firmware binary (bootloader or `app.bin`) is a combined work under GPL-3.0, and its corresponding source must be offered. A `NOTICE` file and a licensing section in the README explain this to effect authors. Code is never copied from GPL-2.0-only sources such as the Linux `da7213` driver (which also serves the DA7212); register values come from the datasheet.
 - [Relay contact bounce or coil current affects the 5 V rail or audio] → Hardware note: flyback diode, local decoupling, coil supply from 5 V and not 3.3 V. Click suppression covers the digital side only; mechanical relay clicks on the analog path are inherent to true bypass.
 - [Pin conflicts with Codec Zero onboard parts] → Reserved-pin table derived from the Codec Zero schematic and enforced at compile time by the `kHardware` validator.
 - [Potentiometer noise from SPI traffic or the 3.3 V rail] → Filtering plus hysteresis in software. Hardware notes: a separate filtered reference for the MCP3008, and pot wiring kept away from the audio path.
@@ -374,7 +396,7 @@ A preset is a named snapshot of the effect settings plus the control values. It 
 There is no existing firmware, so nothing needs migrating. Rollout order:
 
 1. Toolchain and build skeleton.
-2. DA7213 spike.
+2. DA7212 spike.
 3. Core logic with tests.
 4. Bootloader.
 5. Framework.
@@ -396,5 +418,5 @@ There is no existing firmware, so nothing needs migrating. Rollout order:
 
 ## Open Questions
 
-1. **Default pin assignment for the passthrough effect.** It is picked during the DA7213 spike, once the Codec Zero schematic confirms which pins its onboard button and LEDs use.
+1. **Default pin assignment for the passthrough effect.** Proposed in `docs/dev/codec-zero.md` from the pins the Codec Zero leaves free (relay GPIO 17, footswitch GPIO 5, status LED GPIO 22, MCP3008 on SPI0 with chip select CE0 = GPIO 8); awaiting confirmation.
 2. **Preset extras in the app protocol.** Reordering, import and export of presets are not specified. Add them later if the companion app needs them.

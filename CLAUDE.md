@@ -16,6 +16,7 @@ Authoritative inputs:
 - `make coverage`: host tests with line coverage of `core/`, fails below 80 % (`tools/coverage-check.sh`, gcov or `llvm-cov gcov`).
 - `make toolchain`: runs `tools/setup-toolchain.sh`, which installs the pinned Arm GNU GCC 15.2.Rel1 (aarch64-none-elf) and Raspberry Pi firmware from `tools/toolchain.lock` into `$PEDAL_TOOLCHAIN` (default `toolchain/`, git-ignored), SHA-256 verified; no-op when up to date. Every target needing the cross compiler depends on it. Never use a compiler from `PATH`.
 - `make circle-stdlib`: configures (`-r 3`, AArch64, `--kernel-max-size` from `core/include/pedal/limits.h`) and builds `external/circle-stdlib` in-tree. On macOS it needs `brew install bash gnu-getopt`.
+- `make spike`: builds the Codec Zero bring-up spike (`spikes/codec-zero/`, throwaway Circle app) and assembles an SD-card folder in `build/spike-codec-zero/sdcard` (`SPIKE_CLOCK`, `SPIKE_TEST`, `SPIKE_LOGDEV`). Notes and results: [docs/dev/codec-zero.md](docs/dev/codec-zero.md). The Codec Zero's codec is a **DA7212** (no chip ID register), not a DA7213.
 - `make clean` removes `build/`; `make distclean` also resets circle-stdlib.
 - Submodules: `external/circle-stdlib` (v21, pins Circle Step51.1.1), `external/glaze` (v9.1.0). Host tests use doctest from `external/circle-stdlib/libs/doctest`.
 - `make lint`: clang-format check plus clang-tidy (`cppcoreguidelines-*`, `modernize-*`, warnings as errors) using `build/host/compile_commands.json`; `make format` reformats. Tools come from `PATH` or Homebrew LLVM.
