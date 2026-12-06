@@ -202,4 +202,38 @@ std::optional<PartitionSector> FindForeignReservedData(
     return std::nullopt;
 }
 
+const char* LayoutErrorName(LayoutError error) noexcept {
+    switch (error) {
+        case LayoutError::MissingSignature:
+            return "no MBR signature";
+        case LayoutError::WrongType:
+            return "partition missing or not FAT32";
+        case LayoutError::WrongStart:
+            return "partition at the wrong start sector";
+        case LayoutError::WrongSize:
+            return "partition of the wrong size";
+    }
+    return "?";  // not reached: every enumerator is handled above
+}
+
+const char* VolumeErrorName(VolumeError error) noexcept {
+    switch (error) {
+        case VolumeError::MissingSignature:
+            return "no boot sector signature";
+        case VolumeError::BadSectorSize:
+            return "unsupported sector size";
+        case VolumeError::BadClusterSize:
+            return "invalid cluster size";
+        case VolumeError::BadGeometry:
+            return "invalid geometry";
+        case VolumeError::NotFat32:
+            return "not FAT32";
+        case VolumeError::SizeMismatch:
+            return "file system does not fill the partition";
+        case VolumeError::ReservedTooSmall:
+            return "reserved region too small for the boot state";
+    }
+    return "?";  // not reached: every enumerator is handled above
+}
+
 }  // namespace pedal

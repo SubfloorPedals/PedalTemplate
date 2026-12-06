@@ -56,6 +56,11 @@ public:
     // Bytes overwritten before they were drained since the last call.
     std::uint64_t TakeLostBytes();
 
+    // Bytes waiting to be drained.
+    std::size_t Pending();
+
+    [[nodiscard]] static constexpr std::size_t Capacity() { return kRamLogSize; }
+
 private:
     CSpinLock m_Lock;  // IRQ level: Write() may run in an interrupt handler
     pedal::LogBuffer m_Buffer;

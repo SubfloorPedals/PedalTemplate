@@ -24,9 +24,12 @@ endif
 include $(REPO_ROOT)/external/circle-stdlib/Config.mk
 
 # Every source by file name; vpath finds it, its object lands here.
-FRAMEWORK_SOURCES := main.cpp kernel.cpp cores.cpp watchdog_service.cpp io/relay.cpp \
-                     storage/ram_log.cpp
-CORE_SOURCES      := log_buffer.cpp startup.cpp watchdog.cpp
+FRAMEWORK_SOURCES := main.cpp kernel.cpp cores.cpp watchdog_service.cpp syscalls.cpp \
+                     io/relay.cpp \
+                     storage/ram_log.cpp storage/sd_card.cpp storage/settings_volume.cpp \
+                     storage/settings_store.cpp storage/log_writer.cpp \
+                     storage/boot_state_store.cpp storage/fatfs/diskio.cpp
+CORE_SOURCES      := $(notdir $(wildcard $(REPO_ROOT)/core/src/*.cpp))
 EFFECT_SOURCES    := $(notdir $(wildcard $(EFFECT_DIR)/*.cpp))
 SOURCES           := $(notdir $(FRAMEWORK_SOURCES)) $(CORE_SOURCES) $(EFFECT_SOURCES)
 
@@ -37,22 +40,52 @@ endif
 vpath %.cpp $(FRAMEWORK_DIR) $(addprefix $(FRAMEWORK_DIR)/,$(sort $(dir $(FRAMEWORK_SOURCES)))) \
             $(REPO_ROOT)/core/src $(EFFECT_DIR)
 
-OBJS     = $(SOURCES:.cpp=.o)
+# FatFs (design D10): compiled here with the framework's configuration
+# (framework/storage/fatfs/ffconf.h: volumes "boot", "slota", "slotb" and
+# "settings" = partitions 1 to 4, every write through CSdCard). The upstream
+# sources are copied into this build directory; ff.h's #include "ffconf.h"
+# misses its own directory and finds ours through -I.
+FATFS_UPSTREAM := $(CIRCLEHOME)/addon/fatfs
+FATFS_COPIED   := fatfs/ff.c fatfs/ff.h fatfs/diskio.h fatfs/ffunicode.c
+FATFS_CONFIG   := $(FRAMEWORK_DIR)/storage/fatfs/ffconf.h
+
+OBJS     = $(SOURCES:.cpp=.o) fatfs/ff.o fatfs/ffunicode.o
 TARGET   = app
 STANDARD = -std=c++23
 
 include $(CIRCLEHOME)/Rules.mk
 
 INCLUDE := $(CIRCLE_STDLIB_INCLUDES) $(INCLUDE) -I $(REPO_ROOT)/core/include -I $(FRAMEWORK_DIR) \
-           -I $(EFFECT_DIR)
-LIBS    := $(CIRCLE_STDLIB_LIBS)
+           -I fatfs -I $(FRAMEWORK_DIR)/storage/fatfs -I $(EFFECT_DIR) \
+           -isystem $(REPO_ROOT)/external/glaze/include
+
+# circle-stdlib builds Circle with STDLIB_SUPPORT=3, so libcircle takes its
+# C library from newlib, and malloc from libcirclenewlib. Its file syscalls
+# are replaced by syscalls.cpp, so the glue that needs Circle's FatFs is never
+# linked; Circle's FatFs library itself is left out, ours replaces it.
+LIBS := $(CIRCLEHOME)/addon/SDCard/libsdcard.a \
+        $(CIRCLEHOME)/lib/fs/libfs.a \
+        $(CIRCLEHOME)/lib/libcircle.a \
+        $(CIRCLE_STDLIB_INSTALL_DIR)/lib/libc.a \
+        $(CIRCLE_STDLIB_INSTALL_DIR)/lib/libcirclenewlib.a \
+        $(CIRCLE_STDLIB_INSTALL_DIR)/lib/libm.a
 
 # circle-stdlib re-enables exceptions and RTTI; firmware code keeps them off
 # (docs/dev/development_guidelines.md, embedded exceptions). No -Wextra:
-# Circle's headers are included with -I and trip it.
+# Circle's headers are included with -I and trip it. C files (FatFs) keep
+# Circle's warning level.
 CPPFLAGS += -fno-exceptions -fno-rtti -Wall -Werror
 
 .DEFAULT_GOAL := app.bin
+
+$(FATFS_COPIED): fatfs/%: $(FATFS_UPSTREAM)/%
+	@mkdir -p fatfs
+	@echo "  COPY  $@"
+	@cp $< $@
+
+# Every object may include ff.h (kernel.h does); also the .d files, which
+# Circle generates first, with the compiler.
+$(OBJS) $(DEPS): $(FATFS_COPIED) $(FATFS_CONFIG)
 
 # Size check (task 12.7). The bootloader loads app.bin into a KERNEL_MAX_SIZE
 # buffer, and Circle places the kernel stacks right after KERNEL_MAX_SIZE

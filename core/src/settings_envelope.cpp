@@ -171,4 +171,32 @@ SettingsLocation PlanSettingsSave(std::optional<SettingsLocation> newest) {
         .generation = newest->generation + 1};
 }
 
+const char* LoadErrorName(LoadError error) noexcept {
+    switch (error) {
+        case LoadError::TooLarge:
+            return "too large";
+        case LoadError::Malformed:
+            return "malformed";
+        case LoadError::UnsupportedFormat:
+            return "unsupported format";
+        case LoadError::BadChecksum:
+            return "bad checksum";
+        case LoadError::BadPayload:
+            return "bad payload";
+    }
+    return "?";  // not reached: every enumerator is handled above
+}
+
+const char* SaveErrorName(SaveError error) noexcept {
+    switch (error) {
+        case SaveError::TooManyPresets:
+            return "too many presets";
+        case SaveError::DocumentTooLarge:
+            return "document too large";
+        case SaveError::Serialization:
+            return "serialization failed";
+    }
+    return "?";  // not reached: every enumerator is handled above
+}
+
 }  // namespace pedal

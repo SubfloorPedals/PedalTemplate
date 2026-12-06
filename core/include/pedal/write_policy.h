@@ -98,4 +98,7 @@ private:
     Slot m_updateSlot = Slot::A;  // meaningful in update mode only
 };
 
+// Name for the log.
+[[nodiscard]] const char* WriteRejectionName(WriteRejection rejection) noexcept;
+
 }  // namespace pedal

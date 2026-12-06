@@ -29,5 +29,6 @@ int main() {
         // A watchdog left running by the bootloader's trial resets the pedal.
         return EXIT_HALT;
     }
-    kernel.Run();
+    // EXIT_REBOOT resets the Pi through the watchdog: the bootloader starts again.
+    return kernel.Run() == ShutdownReboot ? EXIT_REBOOT : EXIT_HALT;
 }

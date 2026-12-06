@@ -26,6 +26,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <string_view>
 
 using pedal::Partition;
 using pedal::PartitionSector;
@@ -271,4 +272,13 @@ TEST_CASE("partition sizes follow the fixed card layout") {
     CHECK(pedal::PartitionSectors(Partition::Settings) == 256 * kSectorsPerMiB);
     CHECK(pedal::SlotPartition(Slot::A) == Partition::SlotA);
     CHECK(pedal::SlotPartition(Slot::B) == Partition::SlotB);
+}
+
+TEST_CASE("write rejections have names for the log") {
+    using pedal::WriteRejection;
+    for (const WriteRejection rejection :
+         {WriteRejection::EmptyRange, WriteRejection::BeyondPartition,
+          WriteRejection::PartitionNotWritable, WriteRejection::NotBootStateSector}) {
+        CHECK(std::string_view(pedal::WriteRejectionName(rejection)) != "?");
+    }
 }

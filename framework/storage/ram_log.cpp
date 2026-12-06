@@ -55,3 +55,10 @@ std::uint64_t CRamLogDevice::TakeLostBytes() {
     m_Lock.Release();
     return lost;
 }
+
+std::size_t CRamLogDevice::Pending() {
+    m_Lock.Acquire();
+    const std::size_t pending = m_Buffer.Pending();
+    m_Lock.Release();
+    return pending;
+}

@@ -391,3 +391,17 @@ TEST_CASE("a full default document fits the cap") {
     }
     CHECK(pedal::WriteSettingsDocument(payload, kGeneration).has_value());
 }
+
+TEST_CASE("load and save errors have names for the log") {
+    using pedal::LoadError;
+    using pedal::SaveError;
+    for (const LoadError error :
+         {LoadError::TooLarge, LoadError::Malformed, LoadError::UnsupportedFormat,
+          LoadError::BadChecksum, LoadError::BadPayload}) {
+        CHECK(std::string_view(pedal::LoadErrorName(error)) != "?");
+    }
+    for (const SaveError error :
+         {SaveError::TooManyPresets, SaveError::DocumentTooLarge, SaveError::Serialization}) {
+        CHECK(std::string_view(pedal::SaveErrorName(error)) != "?");
+    }
+}

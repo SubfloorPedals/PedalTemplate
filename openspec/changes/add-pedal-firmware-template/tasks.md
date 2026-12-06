@@ -143,13 +143,13 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 13. Framework: storage
 
-- [ ] 13.1 Map FatFs volumes to partitions 1–4 of the EMMC device
-- [ ] 13.2 Route all EMMC writes through `WritePolicy` and log rejected writes
-- [ ] 13.3 Implement the settings store: load both files, pick the newest valid, fall back to defaults
-- [ ] 13.4 Implement the coalescing settings writer on core 0 (≤ 1 write per 2 s, `f_sync`, alternate files)
-- [ ] 13.5 Flush pending settings before a framework-requested reboot
-- [ ] 13.6 Implement log flushing to partition 4 with size-based rotation (current plus one previous)
-- [ ] 13.7 Implement the boot-state store for the app (read, write stale copy) used by update and trial confirmation
+- [x] 13.1 Map FatFs volumes to partitions 1–4 of the EMMC device
+- [x] 13.2 Route all EMMC writes through `WritePolicy` and log rejected writes
+- [x] 13.3 Implement the settings store: load both files, pick the newest valid, fall back to defaults
+- [x] 13.4 Implement the coalescing settings writer on core 0 (≤ 1 write per 2 s, `f_sync`, alternate files)
+- [x] 13.5 Flush pending settings before a framework-requested reboot
+- [x] 13.6 Implement log flushing to partition 4 with size-based rotation (current plus one previous)
+- [x] 13.7 Implement the boot-state store for the app (read, write stale copy) used by update and trial confirmation
 
 ## 14. Framework: audio
 

@@ -23,14 +23,16 @@
 //      timer, the other cores.
 //   2. The startup sequence of pedal::RunStartup, beginning with the relay
 //      pin of the registered effect, driven low.
-//   3. The main loop: watchdog, and later USB, settings writer, log writer
-//      and update session.
+//   3. The main loop: watchdog, settings writer, log writer, and later USB
+//      and the update session. It ends only for a reboot the framework
+//      requested, after pending settings and log text are on the card.
 //
 // Pins: the PL011 UART on GPIO 14/15 (115200 baud) carries a copy of the log;
 // every other pin belongs to the effect's kHardware.
 
 #pragma once
 
+#include <SDCard/emmc.h>
 #include <circle/devicenameservice.h>
 #include <circle/exceptionhandler.h>
 #include <circle/interrupt.h>
@@ -42,8 +44,15 @@
 
 #include "cores.h"
 #include "io/relay.h"
+#include "storage/boot_state_store.h"
+#include "storage/log_writer.h"
 #include "storage/ram_log.h"
+#include "storage/sd_card.h"
+#include "storage/settings_store.h"
+#include "storage/settings_volume.h"
 #include "watchdog_service.h"
+
+enum TShutdownMode { ShutdownHalt, ShutdownReboot };
 
 class CKernel final : private pedal::IStartupSteps {
 public:
@@ -59,11 +68,16 @@ public:
     // relay stays in bypass through its pull-downs.
     bool Initialize();
 
-    // Core 0's main loop.
-    [[noreturn]] void Run();
+    // Core 0's main loop. Returns ShutdownReboot after RequestReboot().
+    TShutdownMode Run();
+
+    // Ends the main loop for a reboot (update, host request), after the
+    // pending settings and log text have been written.
+    void RequestReboot();
 
 private:
     bool InitializeCircle();
+    bool StartStorage();
 
     // pedal::IStartupSteps
     pedal::StepResult RunStep(pedal::StartupStep step, pedal::Capabilities available) override;
@@ -84,7 +98,14 @@ private:
     CPedalCores m_Cores;
     CRelay m_Relay;
     CWatchdogService m_Watchdog;
+    CEMMCDevice m_EMMC;  // no activity LED: its pin may belong to the effect
+    CSdCard m_SdCard;
+    CSettingsVolume m_SettingsVolume;
+    CSettingsStore m_Settings;
+    CLogWriter m_LogWriter;
+    CBootStateStore m_BootState;  // for the update session and trial confirmation
 
     pedal::StartupReport m_Startup;
     bool m_AudioRunning = false;
+    bool m_RebootRequested = false;
 };

@@ -155,4 +155,8 @@ enum class VolumeError : std::uint8_t {
 [[nodiscard]] std::optional<PartitionSector> FindForeignReservedData(
     std::span<const std::uint8_t> reservedRegion) noexcept;
 
+// Names for the log.
+[[nodiscard]] const char* LayoutErrorName(LayoutError error) noexcept;
+[[nodiscard]] const char* VolumeErrorName(VolumeError error) noexcept;
+
 }  // namespace pedal

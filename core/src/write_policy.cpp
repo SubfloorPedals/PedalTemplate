@@ -69,4 +69,18 @@ std::expected<void, WriteRejection> WritePolicy::Check(Partition partition,
     return {};
 }
 
+const char* WriteRejectionName(WriteRejection rejection) noexcept {
+    switch (rejection) {
+        case WriteRejection::EmptyRange:
+            return "empty range";
+        case WriteRejection::BeyondPartition:
+            return "beyond the partition";
+        case WriteRejection::PartitionNotWritable:
+            return "partition not writable";
+        case WriteRejection::NotBootStateSector:
+            return "not a boot-state sector";
+    }
+    return "?";  // not reached: every enumerator is handled above
+}
+
 }  // namespace pedal

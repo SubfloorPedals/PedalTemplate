@@ -50,7 +50,11 @@ CKernel::CKernel()
       m_Timer(&m_Interrupt),
       m_RamLog(&m_Serial),
       m_Logger(m_Options.GetLogLevel(), &m_Timer),
-      m_Cores(CMemorySystem::Get()) {}
+      m_Cores(CMemorySystem::Get()),
+      m_EMMC(&m_Interrupt, &m_Timer),
+      m_Settings(m_SettingsVolume),
+      m_LogWriter(m_RamLog),
+      m_BootState(m_SdCard) {}
 
 bool CKernel::Initialize() {
     if (!InitializeCircle()) {
@@ -78,16 +82,54 @@ bool CKernel::InitializeCircle() {
     return true;
 }
 
-void CKernel::Run() {
-    for (;;) {
-        m_Watchdog.Service(Now(), m_Cores.AudioBlocks(), m_AudioRunning);
-        // To come: USB link, settings writer, log writer, update session.
+TShutdownMode CKernel::Run() {
+    const bool storage = m_Startup.capabilities.Has(Capability::Storage);
+    while (!m_RebootRequested) {
+        const std::chrono::milliseconds now = Now();
+        m_Watchdog.Service(now, m_Cores.AudioBlocks(), m_AudioRunning);
+        if (storage) {
+            m_Settings.Poll(now);
+            m_LogWriter.Poll(now);
+        }
+        // To come: USB link, update session.
         WaitForInterrupt();  // the 100 Hz timer tick wakes the loop at the latest
     }
+    // Pending settings and log text reach the card before the reset.
+    if (storage) {
+        if (!m_Settings.Flush(Now())) {
+            m_Logger.Write(kFrom, LogError, "rebooting with unsaved settings");
+        }
+        m_Logger.Write(kFrom, LogNotice, "rebooting");
+        m_LogWriter.Flush();
+    }
+    return ShutdownReboot;
+}
+
+void CKernel::RequestReboot() {
+    m_RebootRequested = true;
+}
+
+bool CKernel::StartStorage() {
+    if (!m_EMMC.Initialize()) {
+        m_Logger.Write(kFrom, LogError, "SD card not found");
+        return false;
+    }
+    // Checks the card layout; without a match nothing is ever written.
+    if (!m_SdCard.Initialize()) {
+        return false;
+    }
+    const FRESULT mounted = m_SettingsVolume.Mount();
+    if (mounted != FR_OK) {
+        m_Logger.Write(kFrom, LogError, "partition 4: mount failed (FatFs error %u)",
+                       static_cast<unsigned>(mounted));
+        return false;
+    }
+    // A log file that cannot be opened costs the log on the card, not the settings.
+    static_cast<void>(m_LogWriter.Start());
+    return true;
 }
 
 StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
-    static_cast<void>(available);  // used by the settings step (task group 13)
     switch (step) {
         case StartupStep::RelayBypass:
             // First of all: the relay pin of the registered effect, without
@@ -104,8 +146,11 @@ StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
         case StartupStep::Display:
             // pedal::Hardware has no display yet (task group 21).
             return StepResult::NotNeeded;
-        case StartupStep::Storage:        // task group 13
-        case StartupStep::SettingsLoad:   // task group 13
+        case StartupStep::Storage:
+            return StartStorage() ? StepResult::Done : StepResult::Failed;
+        case StartupStep::SettingsLoad:
+            m_Settings.Load(available.Has(Capability::Storage));
+            return StepResult::Done;
         case StartupStep::EffectSetup:    // task group 15
         case StartupStep::Codec:          // task group 14
         case StartupStep::AudioStream:    // task group 14

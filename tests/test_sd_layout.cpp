@@ -25,6 +25,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 using pedal::CheckPartitionTable;
@@ -310,4 +311,19 @@ TEST_CASE("the reserved region may hold only boot sectors and boot-state copies"
     CHECK(pedal::FindForeignReservedData(region) ==
           pedal::PartitionSector{.value = pedal::kLastFat32BootSector + 1});
 }
+TEST_CASE("layout and volume errors have names for the log") {
+    using pedal::LayoutError;
+    using pedal::VolumeError;
+    for (const LayoutError error : {LayoutError::MissingSignature, LayoutError::WrongType,
+                                    LayoutError::WrongStart, LayoutError::WrongSize}) {
+        CHECK(std::string_view(pedal::LayoutErrorName(error)) != "?");
+    }
+    for (const VolumeError error :
+         {VolumeError::MissingSignature, VolumeError::BadSectorSize, VolumeError::BadClusterSize,
+          VolumeError::BadGeometry, VolumeError::NotFat32, VolumeError::SizeMismatch,
+          VolumeError::ReservedTooSmall}) {
+        CHECK(std::string_view(pedal::VolumeErrorName(error)) != "?");
+    }
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)

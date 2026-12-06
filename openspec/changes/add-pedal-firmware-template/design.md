@@ -341,6 +341,11 @@ On partition 1 only the two boot-state sectors themselves are writable, never th
 
 FatFs volumes for partitions 2 and 3 are mounted only during an update (read-write, inactive slot only) or when reading version information (read-only). The policy is pure logic in `core/` and is unit-tested. Violations are rejected and logged.
 
+The app enforces this in `CSdCard` (`framework/storage/sd_card.h`), the only code that writes sectors:
+- **Own FatFs.** The app compiles FatFs from Circle's sources with its own `framework/storage/fatfs/ffconf.h`, the same way the bootloader does: volumes `boot:`, `slota:`, `slotb:` and `settings:` are partitions 1 to 4, long file names on, no RTC, not reentrant (core 0 only). Its `disk_write` goes through `CSdCard`, and a rejected write reaches FatFs as `RES_WRPRT`. Circle's FatFs library and circle-stdlib's file glue are not linked (`framework/syscalls.cpp` stubs the newlib file calls), so no other path to the card exists.
+- **Layout first.** At startup `CSdCard` reads the MBR and each partition's boot sector and checks them with `CheckPartitionTable` and `CheckPartitionVolume` (`core/include/pedal/sd_layout.h`). The policy's partition bounds are the layout constants, so they are only trusted on a card that matches them: with an unexpected partition table nothing is ever written, and a partition whose volume does not match stays read-only. The storage step fails when partition 4 is not usable.
+- **Then the policy.** Every write is checked against the layout result, then `WritePolicy::Check`, then for whole sectors. Each rejection is logged with partition, sector range and reason (`WriteRejectionName`).
+
 ### D10. Settings envelope and double files
 
 Settings are written as `settings.0.json` and `settings.1.json` on partition 4:
@@ -367,6 +372,12 @@ Implemented in `core/` as text-in, text-out functions (`settings.h`, `settings_e
 - **Clamping.** Declared controls are clamped to their range and reported for the log. A missing control gets its default without a report, a NaN gets its default with one, and values of undeclared controls are kept.
 - **Migration.** The live section first, then every preset with an older schema, goes through the `Migrate` hook; success stamps the current schema. A rejected migration, an unreadable schema, or a result that is not an object leaves the section as it was and is reported, and tolerant parsing then loads what still fits. Sections from a newer schema are not touched.
 
+The framework side lives in `framework/storage/` and runs on core 0:
+- **Load.** `CSettingsStore::Load` reads both files from `settings:` (at most 64 KiB + 1 bytes, so an oversized file still reports `TooLarge`), logs why a file is skipped, and takes the payload of the newest valid document. Without one, or without storage, it logs "using defaults". Clamping and migration need the effect's declarations and are applied by the effect API and the controls (task groups 15, 16).
+- **Coalescing writer.** `SaveScheduler` (`core/include/pedal/save_scheduler.h`, host-tested) writes a pending change once 2 s have passed since the last attempt, so a single change after a quiet period is saved at once and a burst of encoder steps costs one write per 2 s. The main loop polls it. A save goes to the file `PlanSettingsSave` picks, is truncated and rewritten, then `f_sync`ed. A failed write is retried 2 s later; a document that cannot be built (too large, too many presets) is logged and not retried until the next change.
+- **Reboot.** `CKernel::RequestReboot` ends the main loop; `Run` then saves a pending change at once, flushes the log, and returns, and `main` resets through `EXIT_REBOOT`.
+- **Log file.** `CLogWriter` drains the RAM log into `settings:/pedal.log` every second, or sooner when the ring is half full, and ends every flush with `f_sync`. Text the ring overwrote is recorded as `[log] N bytes lost`. A chunk that would take the file past 1 MiB first rotates it: `pedal.1.log` is deleted, `pedal.log` renamed to it, and a new `pedal.log` started, so the card holds the current file plus one previous. After a file error the writer logs once and stops for the rest of the run; the settings are not affected. Constants and decisions in `core/include/pedal/log_file.h`, host-tested.
+- **Boot state.** `CBootStateStore` implements `IBootStateStore` for the update session and the trial confirmation: it reads both copies from partition 1 through `CSdCard` (an unreadable copy counts as erased), selects with `SelectBootState`, and writes a planned copy as a zero-padded sector, then reads it back and compares. The write policy admits it in update and trial mode only.
 - *Alternative: write to a temp file, then rename.* On FAT the rename is not atomic, and the unlink-plus-rename window needs recovery logic of its own. Rejected.
 
 ### D11. USB link

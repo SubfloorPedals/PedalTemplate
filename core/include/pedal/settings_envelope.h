@@ -112,4 +112,8 @@ struct SettingsLocation {
 // generation higher. Without a valid document: the first file, generation 1.
 [[nodiscard]] SettingsLocation PlanSettingsSave(std::optional<SettingsLocation> newest);
 
+// Names for the log.
+[[nodiscard]] const char* LoadErrorName(LoadError error) noexcept;
+[[nodiscard]] const char* SaveErrorName(SaveError error) noexcept;
+
 }  // namespace pedal
