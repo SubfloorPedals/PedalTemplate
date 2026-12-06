@@ -36,17 +36,17 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 4. Core: boot-state codec and selection
 
-- [ ] 4.1 Write tests for encoding and decoding the 64-byte boot-state record (round-trip, little-endian layout)
-- [ ] 4.2 Implement the boot-state record struct, encoder and decoder with magic, format and CRC checks
-- [ ] 4.3 Write tests for corrupted records (bad magic, bad format, single flipped bit) being rejected
-- [ ] 4.4 Write tests for copy selection: both valid, one torn, both invalid, sequence wrap-around
-- [ ] 4.5 Implement copy selection with serial-number comparison
-- [ ] 4.6 Write tests for "which copy to write next" (always the stale one)
-- [ ] 4.7 Implement the next-write-target function
-- [ ] 4.8 Write tests for the boot decision: confirmed, trial with attempts, trial exhausted → rollback record, missing state → A then B
-- [ ] 4.9 Implement the boot decision function returning slot order and an optional record to write
-- [ ] 4.10 Write tests for building the "update switch" record and the "trial confirmed" record
-- [ ] 4.11 Implement both record builders
+- [x] 4.1 Write tests for encoding and decoding the 64-byte boot-state record (round-trip, little-endian layout)
+- [x] 4.2 Implement the boot-state record struct, encoder and decoder with magic, format and CRC checks
+- [x] 4.3 Write tests for corrupted records (bad magic, bad format, single flipped bit) being rejected
+- [x] 4.4 Write tests for copy selection: both valid, one torn, both invalid, sequence wrap-around
+- [x] 4.5 Implement copy selection with serial-number comparison
+- [x] 4.6 Write tests for "which copy to write next" (always the stale one)
+- [x] 4.7 Implement the next-write-target function
+- [x] 4.8 Write tests for the boot decision: confirmed, trial with attempts, trial exhausted → rollback record, missing state → A then B
+- [x] 4.9 Implement the boot decision function returning slot order and an optional record to write
+- [x] 4.10 Write tests for building the "update switch" record and the "trial confirmed" record
+- [x] 4.11 Implement both record builders
 
 ## 5. Core: write policy
 

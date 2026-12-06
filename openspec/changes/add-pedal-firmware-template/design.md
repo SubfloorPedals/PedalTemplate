@@ -94,20 +94,23 @@ The 4 MiB distance puts the copies in different SD allocation units. A power los
 
 The record is a fixed 64-byte little-endian struct, padded to a full sector:
 
-| Field | Type | Notes |
-|---|---|---|
-| magic | u32 | `'PDBS'` |
-| format | u16 | 1 |
-| reserved | u16 | |
-| sequence | u32 | +1 on every write |
-| active_slot | u8 | 0 = A, 1 = B |
-| previous_slot | u8 | rollback target |
-| trial | u8 | 1 = unconfirmed |
-| attempts_left | u8 | trial boots left |
-| slot[2].size | u32 ×2 | `app.bin` size |
-| slot[2].crc32 | u32 ×2 | `app.bin` CRC32 |
-| slot[2].version | u32 ×2 | packed semantic version, informational |
-| crc32 | u32 | over all bytes before it |
+| Offset | Field | Type | Notes |
+|---|---|---|---|
+| 0 | magic | u32 | `'PDBS'` in byte order |
+| 4 | format | u16 | 1 |
+| 6 | reserved | u16 | |
+| 8 | sequence | u32 | +1 on every write |
+| 12 | active_slot | u8 | 0 = A, 1 = B |
+| 13 | previous_slot | u8 | rollback target |
+| 14 | trial | u8 | 1 = unconfirmed |
+| 15 | attempts_left | u8 | trial boots left |
+| 16 | slot[2].size | u32 ×2 | `app.bin` size (A, then B) |
+| 24 | slot[2].crc32 | u32 ×2 | `app.bin` CRC32 |
+| 32 | slot[2].version | u32 ×2 | packed semantic version, informational |
+| 40 | reserved | 20 bytes | written as zero |
+| 60 | crc32 | u32 | over bytes 0–59 |
+
+A decoder checks magic and format before the CRC, because a future format may place its CRC elsewhere. Out-of-range slot or trial values are rejected even when the CRC matches. Implemented in `core/include/pedal/boot_state.h`.
 
 Write rule: always write the copy that is *not* the newest valid one. A torn write therefore damages only the copy that was already stale. Selection picks the valid copy with the highest sequence. Sequence wrap-around is handled with serial-number arithmetic: `(int32_t)(a - b) > 0`.
 
