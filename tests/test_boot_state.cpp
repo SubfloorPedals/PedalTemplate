@@ -398,6 +398,14 @@ TEST_CASE("update switch targets the inactive slot even during a pending trial")
     CHECK(next.slots.at(0) == image);
 }
 
+TEST_CASE("update target slot is the inactive slot, slot A without a boot state") {
+    static_assert(pedal::UpdateTargetSlot(std::nullopt) == Slot::A);
+    CHECK(pedal::UpdateTargetSlot(ConfirmedOnA()) == Slot::B);
+    CHECK(pedal::UpdateTargetSlot(TrialOnB(1)) == Slot::A);
+    CHECK(pedal::UpdateTargetSlot(ConfirmedOnA()) ==
+          pedal::BuildUpdateSwitch(ConfirmedOnA(), SlotImage{}).active);
+}
+
 TEST_CASE("trial confirmed record clears the trial and keeps everything else") {
     const auto confirmed = pedal::BuildTrialConfirmed(TrialOnB(2));
     REQUIRE(confirmed.has_value());

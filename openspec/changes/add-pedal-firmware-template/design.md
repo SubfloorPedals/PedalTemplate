@@ -182,6 +182,13 @@ sequenceDiagram
 
 SHA-256 checks the transfer end to end, including the read-back. CRC32 is what the bootloader checks on every boot, because it is cheap. While a trial is pending, the new firmware does not save settings under a newer effect schema version. That way a rollback still finds settings the old firmware wrote.
 
+Implemented in `core/include/pedal/update_session.h` as `UpdateSession`, against `ISlotWriter` (create, append, close, read back and discard `app.bin` on a slot) and `IBootStateStore` (load the selected copy, write a planned copy):
+- **Begin** rejects a size of 0 or above `kKernelMaxSize`, a second session, a begin after a switch (reboot pending) and a begin while this firmware is itself on trial, because the inactive slot then holds the rollback target. Otherwise it targets the inactive slot (slot A without a boot state), enters `Update(slot)` and only then opens the file.
+- **Chunks** must arrive at the expected offset. A wrong offset or a chunk past the announced size is rejected without a write, and the session keeps running; every error carries the offset the session expects next, so the host resumes there.
+- **Commit** before all bytes arrived is an error that keeps the session running. Otherwise it closes the file and reads it back in 4 KiB blocks, computing SHA-256 and CRC32 in one pass. A short file or a SHA-256 mismatch fails. On a match it writes `BuildUpdateSwitch` to the stale copy (`PlanBootStateWrite`), using the boot state loaded at begin, and returns to `Normal`.
+- **Session end** comes from commit, abort, link loss, a storage error, or 30 s without begin, chunk or commit (`Poll(now)`, monotonic milliseconds; rejected chunks count as activity). Every end without a switch discards the file, returns the policy to `Normal` and leaves both boot-state copies untouched. The last outcome is kept for status reporting.
+- **Bypass** stays with the framework: it forces bypass when begin succeeds and restores the previous state when a session ends without a switch.
+
 ### D6. Framework startup and multi-core split
 
 ```mermaid

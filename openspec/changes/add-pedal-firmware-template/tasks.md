@@ -88,11 +88,11 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 8. Core: update state machine
 
-- [ ] 8.1 Write tests for begin: accepted, too large, already active
-- [ ] 8.2 Write tests for chunk handling: in-order, out-of-order (reports expected offset), past end
-- [ ] 8.3 Write tests for commit: SHA match → switch, mismatch → failed, commit before all bytes → error
-- [ ] 8.4 Write tests for abort and 30 s inactivity timeout
-- [ ] 8.5 Implement the update state machine against abstract `ISlotWriter` and `IBootStateStore` interfaces
+- [x] 8.1 Write tests for begin: accepted, too large, already active
+- [x] 8.2 Write tests for chunk handling: in-order, out-of-order (reports expected offset), past end
+- [x] 8.3 Write tests for commit: SHA match → switch, mismatch → failed, commit before all bytes → error
+- [x] 8.4 Write tests for abort and 30 s inactivity timeout
+- [x] 8.5 Implement the update state machine against abstract `ISlotWriter` and `IBootStateStore` interfaces
 
 ## 9. Core: input decoding
 

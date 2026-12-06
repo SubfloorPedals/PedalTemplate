@@ -140,6 +140,12 @@ struct BootDecision {
 
 // --- record builders --------------------------------------------------------
 
+// The slot an update writes: the inactive one. Without a boot state, slot A
+// (the bootloader then tries A first).
+[[nodiscard]] constexpr Slot UpdateTargetSlot(const std::optional<BootState>& current) noexcept {
+    return current ? OtherSlot(current->active) : Slot::A;
+}
+
 // After a verified update into the inactive slot: the new image becomes active
 // on trial, the old one becomes the rollback target. Without a boot state the
 // update goes to slot A and slot B's image is unknown.

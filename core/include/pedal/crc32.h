@@ -23,8 +23,7 @@
 //
 // Used by the bootloader (image and boot-state checks), the USB framing and
 // the settings envelope. Freestanding: fixed-width integers, <span> and
-// <string_view> only,
-// no allocation, no exceptions.
+// <string_view> only, no allocation, no exceptions.
 
 #pragma once
 

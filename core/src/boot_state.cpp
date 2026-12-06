@@ -219,8 +219,8 @@ BootDecision DecideBoot(const std::optional<SelectedBootState>& current) noexcep
 
 BootState BuildUpdateSwitch(const std::optional<BootState>& current,
                             const SlotImage& newImage) noexcept {
-    BootState next = current.value_or(BootState{.active = Slot::B});
-    const Slot target = OtherSlot(next.active);
+    const Slot target = UpdateTargetSlot(current);
+    BootState next = current.value_or(BootState{.active = OtherSlot(target)});
     next.previous = next.active;
     next.active = target;
     next.trial = true;
