@@ -96,14 +96,14 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 9. Core: input decoding
 
-- [ ] 9.1 Write tests for the debouncer (bounce under 10 ms → one transition)
-- [ ] 9.2 Implement the time-based debouncer
-- [ ] 9.3 Write tests for the quadrature decoder (both directions, invalid transitions ignored)
-- [ ] 9.4 Implement the quadrature decoder with range and step clamping
-- [ ] 9.5 Write tests for the potentiometer filter: ±2 LSB jitter gives a stable value, full sweep maps to min..max
-- [ ] 9.6 Implement moving-average filter, hysteresis and range mapping for potentiometers
-- [ ] 9.7 Write tests for the pickup rule: stored value holds until the knob leaves the hysteresis band
-- [ ] 9.8 Implement the pickup rule
+- [x] 9.1 Write tests for the debouncer (bounce under 10 ms → one transition)
+- [x] 9.2 Implement the time-based debouncer
+- [x] 9.3 Write tests for the quadrature decoder (both directions, invalid transitions ignored)
+- [x] 9.4 Implement the quadrature decoder with range and step clamping
+- [x] 9.5 Write tests for the potentiometer filter: ±2 LSB jitter gives a stable value, full sweep maps to min..max
+- [x] 9.6 Implement moving-average filter, hysteresis and range mapping for potentiometers
+- [x] 9.7 Write tests for the pickup rule: stored value holds until the knob leaves the hysteresis band
+- [x] 9.8 Implement the pickup rule
 
 ## 10. Bootloader
 
