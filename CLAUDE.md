@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Template project for guitar effect pedal firmware. Being built from the OpenSpec change `add-pedal-firmware-template`: the build skeleton, toolchain provisioning and host test setup exist; bootloader, framework and image tool do not yet (their make targets print "not implemented yet"). Flash instructions follow once `make image` works.
+Template project for guitar effect pedal firmware. Being built from the OpenSpec change `add-pedal-firmware-template`: the build skeleton, toolchain provisioning, host test setup, the `core/` library and the bootloader exist; framework and image tool do not yet (their make targets print "not implemented yet"). Flash instructions follow once `make image` works.
 
 Authoritative inputs:
 - [docs/dev/requirements.md](docs/dev/requirements.md): firmware requirements (source of truth for design decisions).
@@ -17,7 +17,8 @@ Authoritative inputs:
 - `make toolchain`: runs `tools/setup-toolchain.sh`, which installs the pinned Arm GNU GCC 15.2.Rel1 (aarch64-none-elf) and Raspberry Pi firmware from `tools/toolchain.lock` into `$PEDAL_TOOLCHAIN` (default `toolchain/`, git-ignored), SHA-256 verified; no-op when up to date. Every target needing the cross compiler depends on it. Never use a compiler from `PATH`.
 - `make circle-stdlib`: configures (`-r 3`, AArch64, `--kernel-max-size` from `core/include/pedal/limits.h`) and builds `external/circle-stdlib` in-tree. On macOS it needs `brew install bash gnu-getopt`.
 - `make spike`: builds the Codec Zero bring-up spike (`spikes/codec-zero/`, throwaway Circle app) and assembles an SD-card folder in `build/spike-codec-zero/sdcard` (`SPIKE_CLOCK`, `SPIKE_TEST`, `SPIKE_LOGDEV`). Notes and results: [docs/dev/codec-zero.md](docs/dev/codec-zero.md). The Codec Zero's codec is a **DA7212** (no chip ID register), not a DA7213.
-- `make clean` removes `build/`; `make distclean` also resets circle-stdlib.
+- `make bootloader`: builds `bootloader/kernel8.img` (single-core Circle app) against its own circle-stdlib tree `build/circle-stdlib-boot` (`make circle-stdlib-boot`: a copy of the submodule, configured single-core, because `EnableChainBoot` refuses multi-core and the app will be multi-core). It compiles its own read-only FatFs from Circle's sources (`bootloader/fatfs/ffconf.h`; `ff.c`, `ff.h` and `diskio.h` are copied at build time and git-ignored) and links without Circle's FatFs library or circle-stdlib's file glue (`bootloader/syscalls.cpp`).
+- `make clean` removes `build/` (except `build/circle-stdlib-boot`) and the bootloader's build outputs; `make distclean` also resets circle-stdlib and removes the bootloader's tree.
 - Submodules: `external/circle-stdlib` (v21, pins Circle Step51.1.1), `external/glaze` (v9.1.0). Host tests use doctest from `external/circle-stdlib/libs/doctest`.
 - `make lint`: clang-format check plus clang-tidy (`cppcoreguidelines-*`, `modernize-*`, warnings as errors) using `build/host/compile_commands.json`; `make format` reformats. Tools come from `PATH` or Homebrew LLVM.
 - `make test` builds with ASan + UBSan. Run `make lint test` before committing.

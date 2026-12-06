@@ -10,6 +10,11 @@ build/
 # Compiler and Raspberry Pi firmware installed by tools/setup-toolchain.sh
 toolchain/
 
+# FatFs sources the bootloader build copies from Circle (bootloader/Makefile)
+bootloader/fatfs/ff.c
+bootloader/fatfs/ff.h
+bootloader/fatfs/diskio.h
+
 # Circle build outputs and SD card images
 kernel*.img
 app.bin

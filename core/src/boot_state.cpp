@@ -217,6 +217,32 @@ BootDecision DecideBoot(const std::optional<SelectedBootState>& current) noexcep
                         .recordToWrite = rolledBack};
 }
 
+BootDecision WithoutRecordWrite(BootDecision decision) noexcept {
+    if (decision.reason == BootReason::Trial) {
+        decision.order = {std::get<1>(decision.order), std::get<0>(decision.order)};
+        decision.startWatchdog = false;
+    }
+    decision.recordToWrite = std::nullopt;
+    return decision;
+}
+
+ImageCheck CheckImageSize(std::uint64_t size, const std::optional<SlotImage>& recorded) noexcept {
+    if (size == 0) {
+        return ImageCheck::Empty;
+    }
+    if (size > kKernelMaxSize) {
+        return ImageCheck::TooLarge;
+    }
+    if (recorded && size != recorded->size) {
+        return ImageCheck::SizeMismatch;
+    }
+    return ImageCheck::Ok;
+}
+
+ImageCheck CheckImageCrc(std::uint32_t crc, const std::optional<SlotImage>& recorded) noexcept {
+    return recorded && crc != recorded->crc32 ? ImageCheck::CrcMismatch : ImageCheck::Ok;
+}
+
 BootState BuildUpdateSwitch(const std::optional<BootState>& current,
                             const SlotImage& newImage) noexcept {
     const Slot target = UpdateTargetSlot(current);

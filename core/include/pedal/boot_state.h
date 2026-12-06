@@ -28,6 +28,8 @@
 
 #pragma once
 
+#include <pedal/limits.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -72,6 +74,10 @@ struct BootState {
 
 // Trial boots the bootloader grants new firmware before rolling back.
 inline constexpr std::uint8_t kTrialAttempts = 3;
+
+// Watchdog timeout the bootloader arms before chainloading a trial slot (D4);
+// the BCM2835 watchdog allows at most about 15 s.
+inline constexpr unsigned kTrialWatchdogSeconds = 15;
 
 // --- record codec -----------------------------------------------------------
 
@@ -137,6 +143,32 @@ struct BootDecision {
 };
 
 [[nodiscard]] BootDecision DecideBoot(const std::optional<SelectedBootState>& current) noexcept;
+
+// The decision to follow when its recordToWrite could not be written. A trial
+// boot that cannot count down its attempt would loop forever if the new
+// firmware hangs, so the confirmed previous slot boots first this time,
+// without the watchdog. A failed rollback write boots the previous slot anyway
+// and is retried at the next boot.
+[[nodiscard]] BootDecision WithoutRecordWrite(BootDecision decision) noexcept;
+
+// --- image verification -------------------------------------------------------
+
+enum class ImageCheck : std::uint8_t {
+    Ok,
+    Empty,         // no bytes: a missing or truncated app.bin
+    TooLarge,      // above kKernelMaxSize: never loaded
+    SizeMismatch,  // differs from the size in the boot state
+    CrcMismatch,   // differs from the CRC32 in the boot state
+};
+
+// Before loading: size against the limit and, with a record (the decision's
+// verifyAgainstRecord), against the recorded size.
+[[nodiscard]] ImageCheck CheckImageSize(std::uint64_t size,
+                                        const std::optional<SlotImage>& recorded) noexcept;
+
+// After loading: the image's CRC32 against the record, if there is one.
+[[nodiscard]] ImageCheck CheckImageCrc(std::uint32_t crc,
+                                       const std::optional<SlotImage>& recorded) noexcept;
 
 // --- record builders --------------------------------------------------------
 

@@ -107,17 +107,17 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 10. Bootloader
 
-- [ ] 10.1 Create the bootloader Circle app skeleton (single core, no `ARM_ALLOW_MULTI_CORE`) that builds `kernel8.img`
-- [ ] 10.2 Set up UART diagnostics and make sure the bootloader configures no other GPIO
-- [ ] 10.3 Read the two boot-state sectors from partition 1 through the EMMC device
-- [ ] 10.4 Call the core boot decision and write a record when it requests one (stale copy only)
-- [ ] 10.5 Configure FatFs to mount partitions 2 and 3 read-only
-- [ ] 10.6 Load `app.bin` into a heap buffer and enforce `KERNEL_MAX_SIZE`
-- [ ] 10.7 Verify size and CRC32 against the record; fall through to the next slot on mismatch
-- [ ] 10.8 Start the 15 s watchdog when booting a trial slot
-- [ ] 10.9 Chainload with `EnableChainBoot` and return so Circle performs the jump
-- [ ] 10.10 Implement the halt state when no slot verifies (UART report only, GPIOs untouched)
-- [ ] 10.11 Log bootloader decisions to the UART for bench debugging
+- [x] 10.1 Create the bootloader Circle app skeleton (single core, no `ARM_ALLOW_MULTI_CORE`) that builds `kernel8.img`
+- [x] 10.2 Set up UART diagnostics and make sure the bootloader configures no other GPIO
+- [x] 10.3 Read the two boot-state sectors from partition 1 through the EMMC device
+- [x] 10.4 Call the core boot decision and write a record when it requests one (stale copy only)
+- [x] 10.5 Configure FatFs to mount partitions 2 and 3 read-only
+- [x] 10.6 Load `app.bin` into a heap buffer and enforce `KERNEL_MAX_SIZE`
+- [x] 10.7 Verify size and CRC32 against the record; fall through to the next slot on mismatch
+- [x] 10.8 Start the 15 s watchdog when booting a trial slot
+- [x] 10.9 Chainload with `EnableChainBoot` and return so Circle performs the jump
+- [x] 10.10 Implement the halt state when no slot verifies (UART report only, GPIOs untouched)
+- [x] 10.11 Log bootloader decisions to the UART for bench debugging
 
 ## 11. SD card image tooling
 

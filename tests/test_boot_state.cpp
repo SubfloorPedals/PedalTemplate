@@ -33,12 +33,14 @@
 #include <span>
 
 using pedal::BootDecision;
+using pedal::BootReason;
 using pedal::BootState;
 using pedal::BootStateCopy;
 using pedal::BootStateRecord;
 using pedal::DecodeBootState;
 using pedal::DecodeError;
 using pedal::EncodeBootState;
+using pedal::ImageCheck;
 using pedal::SelectedBootState;
 using pedal::Slot;
 using pedal::SlotImage;
@@ -418,4 +420,47 @@ TEST_CASE("trial confirmed record clears the trial and keeps everything else") {
 
 TEST_CASE("trial confirmed record is not needed when no trial is pending") {
     CHECK_FALSE(pedal::BuildTrialConfirmed(ConfirmedOnA()).has_value());
+}
+
+// --- 10.7 image verification -------------------------------------------------
+
+TEST_CASE("image size is checked against the limit and the record") {
+    const SlotImage recorded{.size = kSizeA, .crc32 = kCrcA, .version = kVersionA};
+    CHECK(pedal::CheckImageSize(kSizeA, recorded) == ImageCheck::Ok);
+    CHECK(pedal::CheckImageSize(kSizeA + 1, recorded) == ImageCheck::SizeMismatch);
+    CHECK(pedal::CheckImageSize(0, recorded) == ImageCheck::Empty);
+    CHECK(pedal::CheckImageSize(std::uint64_t{pedal::kKernelMaxSize} + 1, recorded) ==
+          ImageCheck::TooLarge);
+}
+
+TEST_CASE("without a record any image up to the limit passes") {
+    CHECK(pedal::CheckImageSize(1, std::nullopt) == ImageCheck::Ok);
+    CHECK(pedal::CheckImageSize(pedal::kKernelMaxSize, std::nullopt) == ImageCheck::Ok);
+    CHECK(pedal::CheckImageSize(std::uint64_t{pedal::kKernelMaxSize} + 1, std::nullopt) ==
+          ImageCheck::TooLarge);
+    CHECK(pedal::CheckImageSize(0, std::nullopt) == ImageCheck::Empty);
+    CHECK(pedal::CheckImageCrc(kCrcB, std::nullopt) == ImageCheck::Ok);
+}
+
+TEST_CASE("image CRC32 is checked against the record") {
+    const SlotImage recorded{.size = kSizeA, .crc32 = kCrcA, .version = kVersionA};
+    CHECK(pedal::CheckImageCrc(kCrcA, recorded) == ImageCheck::Ok);
+    CHECK(pedal::CheckImageCrc(kCrcB, recorded) == ImageCheck::CrcMismatch);
+}
+
+TEST_CASE("a trial whose record cannot be written boots the previous slot") {
+    const BootDecision decision = pedal::WithoutRecordWrite(
+        pedal::DecideBoot(SelectedBootState{.state = TrialOnB(2), .copy = BootStateCopy::First}));
+    CHECK(decision.reason == BootReason::Trial);
+    CHECK(decision.order == std::array{Slot::A, Slot::B});
+    CHECK_FALSE(decision.startWatchdog);
+    CHECK_FALSE(decision.recordToWrite.has_value());
+}
+
+TEST_CASE("a rollback whose record cannot be written still boots the previous slot") {
+    const BootDecision decision = pedal::WithoutRecordWrite(
+        pedal::DecideBoot(SelectedBootState{.state = TrialOnB(0), .copy = BootStateCopy::First}));
+    CHECK(decision.reason == BootReason::RolledBack);
+    CHECK(decision.order == std::array{Slot::A, Slot::B});
+    CHECK_FALSE(decision.recordToWrite.has_value());
 }

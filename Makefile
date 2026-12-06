@@ -4,7 +4,7 @@
 #
 #   make toolchain      install/verify the pinned compiler and Pi firmware
 #   make circle-stdlib  configure and build circle-stdlib (Circle, newlib)
-#   make bootloader     build kernel8.img
+#   make bootloader     build kernel8.img (own single-core circle-stdlib tree)
 #   make app            build app.bin for EFFECT (default: passthrough)
 #   make image          build the SD card image
 #   make spike          Codec Zero bring-up spike as an SD card folder
@@ -60,6 +60,17 @@ BUILD_DIR          ?= $(REPO_ROOT)/build
 HOST_BUILD_DIR     := $(BUILD_DIR)/host
 COVERAGE_BUILD_DIR := $(BUILD_DIR)/coverage
 
+# The bootloader needs a single-core Circle (EnableChainBoot refuses
+# multi-core), the app a multi-core one, and ARM_ALLOW_MULTI_CORE is compiled
+# into the library. The bootloader therefore builds against its own copy of
+# circle-stdlib: the submodule's tracked files, copied again whenever the
+# submodule revision changes, configured with the same arguments (design D4).
+BOOT_STDLIB_NAME    := circle-stdlib-boot
+BOOT_STDLIB         := $(BUILD_DIR)/$(BOOT_STDLIB_NAME)
+BOOT_SOURCE_STAMP   := $(BOOT_STDLIB)/.pedal-source
+BOOT_STDLIB_STAMP   := $(BOOT_STDLIB)/.pedal-configure-args
+BOOT_CONFIGURE_ARGS := $(STDLIB_CONFIGURE_ARGS)
+
 # Codec Zero bring-up spike (task group 2). Its log goes to the PL011 UART on
 # GPIO 14/15 (115200 baud); SPIKE_LOGDEV=tty1 logs to HDMI instead.
 SPIKE_DIR    := $(REPO_ROOT)/spikes/codec-zero
@@ -77,12 +88,16 @@ CLANG_TIDY   ?= $(shell command -v clang-tidy 2>/dev/null || echo $(BREW_PREFIX)
 
 # Our C/C++ sources (never external/ or toolchain/).
 SOURCE_DIRS  := $(wildcard $(addprefix $(REPO_ROOT)/,bootloader core effects framework spikes tests tools))
-CXX_SOURCES  := $(shell find $(SOURCE_DIRS) -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' \))
+# The bootloader build copies FatFs sources from Circle into bootloader/fatfs;
+# they are not ours to format.
+CXX_SOURCES  := $(shell find $(SOURCE_DIRS) -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' \) \
+                  ! -path '*/bootloader/fatfs/ff.[ch]' ! -path '*/bootloader/fatfs/diskio.h')
 # clang-tidy needs compile commands; for now only the host build provides them.
 # Headers are checked through the files that include them (.clang-tidy).
 TIDY_SOURCES := $(filter $(REPO_ROOT)/core/% $(REPO_ROOT)/tests/%,$(filter %.c %.cpp,$(CXX_SOURCES)))
 
-.PHONY: all help toolchain circle-stdlib bootloader app image spike test coverage lint format clean distclean
+.PHONY: all help toolchain stdlib-tools circle-stdlib circle-stdlib-boot bootloader app image \
+        spike test coverage lint format clean distclean
 
 all: image
 
@@ -93,11 +108,14 @@ help:
 toolchain:
 	@$(REPO_ROOT)/tools/setup-toolchain.sh
 
-circle-stdlib: toolchain
+# Host tools circle-stdlib's configure needs.
+stdlib-tools: toolchain
 	@$(STDLIB_ENV) bash -c '[ "$${BASH_VERSINFO[0]}" -ge 4 ]' || \
 	    { echo "circle-stdlib needs bash >= 4 (macOS: brew install bash)" >&2; exit 1; }
 	@$(STDLIB_ENV) getopt --test >/dev/null 2>&1; [ $$? -eq 4 ] || \
 	    { echo "circle-stdlib needs GNU getopt (macOS: brew install gnu-getopt)" >&2; exit 1; }
+
+circle-stdlib: stdlib-tools
 	@if [ "$$(cat $(STDLIB_STAMP) 2>/dev/null)" != "$(STDLIB_CONFIGURE_ARGS)" ]; then \
 	    echo "circle-stdlib: configure $(STDLIB_CONFIGURE_ARGS)"; \
 	    rm -f $(STDLIB_STAMP); \
@@ -108,8 +126,29 @@ circle-stdlib: toolchain
 	@# .info files, which would otherwise require texinfo.
 	$(STDLIB_ENV) $(MAKE) -C $(CIRCLE_STDLIB) MAKEINFO=true
 
-bootloader: circle-stdlib
-	@echo "bootloader: not implemented yet"
+# The bootloader's own circle-stdlib tree (see BOOT_STDLIB). The copy takes
+# the working tree of every tracked file, so local edits in the submodule come
+# along; a new submodule revision replaces the whole tree.
+circle-stdlib-boot: stdlib-tools
+	@source="$$(git -C $(CIRCLE_STDLIB) rev-parse HEAD) $$(git -C $(CIRCLE_STDLIB) submodule status --recursive | awk '{ print $$1 }' | tr '\n' ' ')"; \
+	if [ "$$(cat $(BOOT_SOURCE_STAMP) 2>/dev/null)" != "$$source" ]; then \
+	    echo "circle-stdlib-boot: copy $(CIRCLE_STDLIB) to $(BOOT_STDLIB)"; \
+	    rm -rf "$(BUILD_DIR)/$(BOOT_STDLIB_NAME)" && mkdir -p $(BOOT_STDLIB) && \
+	    (cd $(CIRCLE_STDLIB) && git ls-files --recurse-submodules -z | tar --null -T - -cf -) | \
+	        tar -xf - -C $(BOOT_STDLIB) && \
+	    echo "$$source" > $(BOOT_SOURCE_STAMP); \
+	fi
+	@if [ "$$(cat $(BOOT_STDLIB_STAMP) 2>/dev/null)" != "$(BOOT_CONFIGURE_ARGS)" ]; then \
+	    echo "circle-stdlib-boot: configure $(BOOT_CONFIGURE_ARGS)"; \
+	    rm -f $(BOOT_STDLIB_STAMP); \
+	    cd $(BOOT_STDLIB) && $(STDLIB_ENV) bash ./configure $(BOOT_CONFIGURE_ARGS) >/dev/null && \
+	    echo "$(BOOT_CONFIGURE_ARGS)" > $(BOOT_STDLIB_STAMP); \
+	fi
+	$(STDLIB_ENV) $(MAKE) -C $(BOOT_STDLIB) MAKEINFO=true
+
+# Output: bootloader/kernel8.img (partition 1 of the SD card image).
+bootloader: circle-stdlib-boot
+	$(STDLIB_ENV) $(MAKE) -C $(REPO_ROOT)/bootloader STDLIB_DIR=$(BOOT_STDLIB)
 
 app: circle-stdlib
 	@echo "app ($(EFFECT)): not implemented yet"
@@ -146,10 +185,15 @@ lint:
 format:
 	$(CLANG_FORMAT) -i $(CXX_SOURCES)
 
+# Keeps the bootloader's circle-stdlib tree, as it keeps the shared one.
 clean:
-	rm -rf $(BUILD_DIR)
+	-@[ -f $(BOOT_STDLIB)/Config.mk ] && \
+	    $(STDLIB_ENV) $(MAKE) -C $(REPO_ROOT)/bootloader STDLIB_DIR=$(BOOT_STDLIB) clean >/dev/null
+	-@[ -d $(BUILD_DIR) ] && \
+	    find $(BUILD_DIR) -mindepth 1 -maxdepth 1 ! -name $(BOOT_STDLIB_NAME) -exec rm -rf {} +
 	-@[ -f $(CIRCLE_STDLIB)/Config.mk ] && $(MAKE) -C $(SPIKE_DIR) clean >/dev/null
 
 distclean: clean
 	-$(STDLIB_ENV) $(MAKE) -C $(CIRCLE_STDLIB) mrproper
 	rm -f $(STDLIB_STAMP)
+	rm -rf "$(BUILD_DIR)/$(BOOT_STDLIB_NAME)"
