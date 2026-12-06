@@ -61,6 +61,28 @@ enum class Partition : std::uint8_t {
     Settings = 4,
 };
 
+// Fixed partition sizes (sd-card-layout spec); partition 4 is never grown.
+inline constexpr std::uint32_t kBootPartitionSize = 64 * kMiB;
+inline constexpr std::uint32_t kSlotPartitionSize = 64 * kMiB;
+inline constexpr std::uint32_t kSettingsPartitionSize = 256 * kMiB;
+
+// Size of a partition in sectors. Partition-relative sectors at or beyond this
+// lie in the next partition (or unallocated space) on the card.
+constexpr std::uint32_t PartitionSectors(Partition partition) {
+    switch (partition) {
+        case Partition::Boot:
+            return kBootPartitionSize / kSectorSize;
+        case Partition::SlotA:
+        case Partition::SlotB:
+            return kSlotPartitionSize / kSectorSize;
+        case Partition::Settings:
+            return kSettingsPartitionSize / kSectorSize;
+    }
+    return 0;  // not reached: every enumerator is handled above
+}
+
+static_assert(kKernelMaxSize <= kSlotPartitionSize, "app.bin must fit into a slot partition");
+
 // Sector number relative to the start of a partition.
 struct PartitionSector {
     std::uint32_t value;
@@ -89,5 +111,11 @@ static_assert(kBootStateSectorA.value < kBootReservedSectors &&
 static_assert((kBootStateSectorB.value - kBootStateSectorA.value) * kSectorSize ==
                   kBootStateCopyDistance,
               "boot-state copies must be 4 MiB apart");
+
+// Each boot-state copy occupies one sector (the 64-byte record, zero padded).
+inline constexpr std::uint32_t kBootStateCopySectors = 1;
+
+static_assert(kBootReservedSectors <= kBootPartitionSize / kSectorSize,
+              "the reserved region must fit into partition 1");
 
 }  // namespace pedal

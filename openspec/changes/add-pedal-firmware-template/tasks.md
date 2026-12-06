@@ -50,9 +50,9 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 5. Core: write policy
 
-- [ ] 5.1 Write tests for `Normal` mode: partition 4 allowed, partitions 1–3 rejected
-- [ ] 5.2 Write tests for `Update(inactive)` mode: inactive slot and boot-state sectors allowed, active slot and other partition 1 sectors rejected
-- [ ] 5.3 Implement `WritePolicy` with mode switching and range checks
+- [x] 5.1 Write tests for `Normal` mode: partition 4 allowed, partitions 1–3 rejected
+- [x] 5.2 Write tests for `Update(inactive)` mode: inactive slot and boot-state sectors allowed, active slot and other partition 1 sectors rejected
+- [x] 5.3 Implement `WritePolicy` with mode switching and range checks
 
 ## 6. Core: USB framing
 

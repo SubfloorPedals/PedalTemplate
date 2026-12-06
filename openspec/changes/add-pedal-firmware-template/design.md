@@ -288,6 +288,8 @@ Every SD write goes through `WritePolicy::Check(partition, sector range)`. The p
 - `Normal`: partition 4 only.
 - `Update(inactiveSlot)`: partition 4, the inactive slot, and the two boot-state sector ranges of partition 1.
 
+On partition 1 only the two boot-state sectors themselves are writable, never the FAT structures or files around them. Every range must also lie inside its partition (sizes from the card layout): sector numbers are partition-relative, and a sector past the end of partition 1 would land in slot A. Empty ranges are rejected. Implemented in `core/include/pedal/write_policy.h`.
+
 FatFs volumes for partitions 2 and 3 are mounted only during an update (read-write, inactive slot only) or when reading version information (read-only). The policy is pure logic in `core/` and is unit-tested. Violations are rejected and logged.
 
 ### D10. Settings envelope and double files
