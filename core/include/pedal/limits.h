@@ -118,4 +118,9 @@ inline constexpr std::uint32_t kBootStateCopySectors = 1;
 static_assert(kBootReservedSectors <= kBootPartitionSize / kSectorSize,
               "the reserved region must fit into partition 1");
 
+// Settings document limits on partition 4 (settings-storage spec, design D14).
+// Build-time settings: a save that would exceed either is rejected.
+inline constexpr std::uint32_t kMaxPresets = 32;
+inline constexpr std::uint32_t kMaxSettingsDocumentSize = 64 * kKiB;
+
 }  // namespace pedal

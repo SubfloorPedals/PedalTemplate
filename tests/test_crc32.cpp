@@ -60,6 +60,17 @@ TEST_CASE("CRC32 of known vectors in one call") {
     }
 }
 
+TEST_CASE("CRC32 of text equals the CRC32 of its bytes") {
+    for (const Vector& vector : kVectors) {
+        CAPTURE(vector.input);
+        CHECK(pedal::ComputeCrc32(vector.input) == vector.crc);
+        pedal::Crc32 crc;
+        crc.Update(vector.input.substr(0, vector.input.size() / 2));
+        crc.Update(Bytes(vector.input.substr(vector.input.size() / 2)));
+        CHECK(crc.Final() == vector.crc);
+    }
+}
+
 TEST_CASE("CRC32 incremental updates match a single update for every split point") {
     const auto bytes = Bytes("The quick brown fox jumps over the lazy dog");
     const std::span<const std::uint8_t> all{bytes};

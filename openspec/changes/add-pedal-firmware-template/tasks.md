@@ -68,23 +68,23 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 7. Core: settings envelope
 
-- [ ] 7.1 Write a Glaze smoke test on the host: reflect a struct, read with `error_on_unknown_keys = false`, check missing keys keep defaults
-- [ ] 7.2 Write a test that captures `payload` as raw JSON and recomputes its CRC32
-- [ ] 7.3 Define the framework settings struct (bypass power-on mode, engaged state, control values map)
-- [ ] 7.4 Write tests for envelope serialization: format, generation, CRC, payload
-- [ ] 7.5 Implement envelope writer (serialize payload, CRC it, wrap it)
-- [ ] 7.6 Write tests for envelope reader: valid, CRC mismatch, unsupported format, truncated file
-- [ ] 7.7 Implement envelope reader returning framework settings and raw effect JSON
-- [ ] 7.8 Write tests for choosing between two documents by generation and validity
-- [ ] 7.9 Implement document selection and next-file choice
-- [ ] 7.10 Write tests for out-of-range control values being clamped and reported
-- [ ] 7.11 Implement clamping against control declarations
-- [ ] 7.12 Define the preset struct (id, name, control values, effect settings with schema) and add `presets`, `activePreset`, `modified` to the payload
-- [ ] 7.13 Write tests for preset round-trip inside the envelope
-- [ ] 7.14 Write tests for the preset count limit (default 32) and the 64 KiB document cap
-- [ ] 7.15 Implement preset limits as a pre-save check that leaves the document unchanged on rejection
-- [ ] 7.16 Write tests that each preset with an older schema runs through the migration hook on load
-- [ ] 7.17 Implement per-preset migration on load
+- [x] 7.1 Write a Glaze smoke test on the host: reflect a struct, read with `error_on_unknown_keys = false`, check missing keys keep defaults
+- [x] 7.2 Write a test that captures `payload` as raw JSON and recomputes its CRC32
+- [x] 7.3 Define the framework settings struct (bypass power-on mode, engaged state, control values map)
+- [x] 7.4 Write tests for envelope serialization: format, generation, CRC, payload
+- [x] 7.5 Implement envelope writer (serialize payload, CRC it, wrap it)
+- [x] 7.6 Write tests for envelope reader: valid, CRC mismatch, unsupported format, truncated file
+- [x] 7.7 Implement envelope reader returning framework settings and raw effect JSON
+- [x] 7.8 Write tests for choosing between two documents by generation and validity
+- [x] 7.9 Implement document selection and next-file choice
+- [x] 7.10 Write tests for out-of-range control values being clamped and reported
+- [x] 7.11 Implement clamping against control declarations
+- [x] 7.12 Define the preset struct (id, name, control values, effect settings with schema) and add `presets`, `activePreset`, `modified` to the payload
+- [x] 7.13 Write tests for preset round-trip inside the envelope
+- [x] 7.14 Write tests for the preset count limit (default 32) and the 64 KiB document cap
+- [x] 7.15 Implement preset limits as a pre-save check that leaves the document unchanged on rejection
+- [x] 7.16 Write tests that each preset with an older schema runs through the migration hook on load
+- [x] 7.17 Implement per-preset migration on load
 
 ## 8. Core: update state machine
 

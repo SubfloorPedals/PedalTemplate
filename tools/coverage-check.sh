@@ -57,8 +57,12 @@ trap 'rm -rf "$scratch"' EXIT
         if (index(file, root) == 1) {
             split($0, parts, /[:% ]+/)    # Lines executed <pct> of <total>
             pct = parts[3]; total = parts[5]
-            hit = int(pct * total / 100 + 0.5)
-            if (!(file in totals) || hit > hits[file]) { hits[file] = hit; totals[file] = total }
+            # A file without executable lines reads "nan% of 0"; awk would turn
+            # "nan" into NaN, and a NaN sum never fails the threshold check.
+            if (total + 0 > 0 && pct ~ /^[0-9.]+$/) {
+                hit = int(pct * total / 100 + 0.5)
+                if (!(file in totals) || hit > hits[file]) { hits[file] = hit; totals[file] = total }
+            }
         }
         file = ""
     }

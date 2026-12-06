@@ -43,6 +43,9 @@ file(GLOB_RECURSE PEDAL_CORE_SOURCES CONFIGURE_DEPENDS "${PEDAL_REPO_ROOT}/core/
 if(PEDAL_CORE_SOURCES)
     add_library(pedal_core STATIC ${PEDAL_CORE_SOURCES})
     target_include_directories(pedal_core PUBLIC "${PEDAL_REPO_ROOT}/core/include")
+    # Glaze (MIT, header-only) for the settings documents; SYSTEM keeps its
+    # headers out of the warning flags.
+    target_include_directories(pedal_core SYSTEM PUBLIC "${PEDAL_REPO_ROOT}/external/glaze/include")
     target_link_libraries(pedal_core PRIVATE pedal_options)
     # Firmware rule (development_guidelines.md): core/ must work without both.
     target_compile_options(pedal_core PRIVATE -fno-exceptions -fno-rtti)

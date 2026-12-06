@@ -55,21 +55,36 @@ constexpr std::uint32_t kZlibTableEntry255 = 0x2D02EF8DU;
 static_assert(std::get<1>(kTable) == kZlibTableEntry1 &&
               std::get<kTableSize - 1>(kTable) == kZlibTableEntry255);
 
-}  // namespace
-
-void Crc32::Update(std::span<const std::uint8_t> data) noexcept {
-    std::uint32_t state = m_state;
-    for (const std::uint8_t byte : data) {
+template <typename Bytes>
+std::uint32_t Feed(std::uint32_t state, const Bytes& bytes) noexcept {
+    for (const auto value : bytes) {
+        const auto byte = static_cast<std::uint8_t>(value);
         // Index masked to 0..255, so always inside the 256-entry table.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index,cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         state = kTable[(state ^ byte) & kByteMask] ^ (state >> kBitsPerByte);
     }
-    m_state = state;
+    return state;
+}
+
+}  // namespace
+
+void Crc32::Update(std::span<const std::uint8_t> data) noexcept {
+    m_state = Feed(m_state, data);
+}
+
+void Crc32::Update(std::string_view text) noexcept {
+    m_state = Feed(m_state, text);
 }
 
 std::uint32_t ComputeCrc32(std::span<const std::uint8_t> data) noexcept {
     Crc32 crc;
     crc.Update(data);
+    return crc.Final();
+}
+
+std::uint32_t ComputeCrc32(std::string_view text) noexcept {
+    Crc32 crc;
+    crc.Update(text);
     return crc.Final();
 }
 

@@ -22,19 +22,22 @@
 // 0xEDB88320, initial value and final XOR 0xFFFFFFFF.
 //
 // Used by the bootloader (image and boot-state checks), the USB framing and
-// the settings envelope. Freestanding: fixed-width integers and <span> only,
+// the settings envelope. Freestanding: fixed-width integers, <span> and
+// <string_view> only,
 // no allocation, no exceptions.
 
 #pragma once
 
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace pedal {
 
 class Crc32 {
 public:
     void Update(std::span<const std::uint8_t> data) noexcept;
+    void Update(std::string_view text) noexcept;  // the bytes of the text
 
     // CRC of everything passed to Update since construction or Reset. Does not
     // change the state, so Update may continue afterwards.
@@ -48,5 +51,6 @@ private:
 };
 
 [[nodiscard]] std::uint32_t ComputeCrc32(std::span<const std::uint8_t> data) noexcept;
+[[nodiscard]] std::uint32_t ComputeCrc32(std::string_view text) noexcept;
 
 }  // namespace pedal
