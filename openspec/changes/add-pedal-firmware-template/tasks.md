@@ -29,10 +29,10 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 3. Core: checksums
 
-- [ ] 3.1 Write tests for CRC32 (IEEE) against known vectors
-- [ ] 3.2 Implement freestanding CRC32 in `core/` (incremental API: init, update, final)
-- [ ] 3.3 Write tests for SHA-256 against NIST vectors, including incremental updates
-- [ ] 3.4 Implement SHA-256 in `core/` with an incremental API
+- [x] 3.1 Write tests for CRC32 (IEEE) against known vectors
+- [x] 3.2 Implement freestanding CRC32 in `core/` (incremental API: init, update, final)
+- [x] 3.3 Write tests for SHA-256 against NIST vectors, including incremental updates
+- [x] 3.4 Implement SHA-256 in `core/` with an incremental API
 
 ## 4. Core: boot-state codec and selection
 
