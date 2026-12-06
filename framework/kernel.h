@@ -1,0 +1,90 @@
+/*
+ *  kernel.h
+ *  PedalTemplate
+ *
+ *  Created by Thomas Bonk on 2026-12-06
+ *  Copyright 2026 Thomas Bonk <thomas@meandmymac.de>
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+// Application kernel on core 0 (design D6, framework-startup spec):
+//   1. Circle's core services: interrupts, UART, logger into the RAM log,
+//      timer, the other cores.
+//   2. The startup sequence of pedal::RunStartup, beginning with the relay
+//      pin of the registered effect, driven low.
+//   3. The main loop: watchdog, and later USB, settings writer, log writer
+//      and update session.
+//
+// Pins: the PL011 UART on GPIO 14/15 (115200 baud) carries a copy of the log;
+// every other pin belongs to the effect's kHardware.
+
+#pragma once
+
+#include <circle/devicenameservice.h>
+#include <circle/exceptionhandler.h>
+#include <circle/interrupt.h>
+#include <circle/koptions.h>
+#include <circle/logger.h>
+#include <circle/serial.h>
+#include <circle/timer.h>
+#include <pedal/startup.h>
+
+#include "cores.h"
+#include "io/relay.h"
+#include "storage/ram_log.h"
+#include "watchdog_service.h"
+
+class CKernel final : private pedal::IStartupSteps {
+public:
+    CKernel();
+    ~CKernel() = default;
+    CKernel(const CKernel&) = delete;
+    CKernel& operator=(const CKernel&) = delete;
+    CKernel(CKernel&&) = delete;
+    CKernel& operator=(CKernel&&) = delete;
+
+    // Circle's core services and the startup sequence. False when either
+    // could not be brought up far enough to run: main() then halts, and the
+    // relay stays in bypass through its pull-downs.
+    bool Initialize();
+
+    // Core 0's main loop.
+    [[noreturn]] void Run();
+
+private:
+    bool InitializeCircle();
+
+    // pedal::IStartupSteps
+    pedal::StepResult RunStep(pedal::StartupStep step, pedal::Capabilities available) override;
+    void Completed(pedal::StartupStep step, pedal::StepOutcome outcome) override;
+
+    pedal::StepResult NotImplemented(pedal::StartupStep step);
+    void LogSummary();
+
+    // Order matters: each member may use the ones above it.
+    CKernelOptions m_Options;
+    CDeviceNameService m_DeviceNameService;
+    CExceptionHandler m_ExceptionHandler;
+    CInterruptSystem m_Interrupt;
+    CSerialDevice m_Serial;  // interrupt driven: logging never blocks core 0 for long
+    CTimer m_Timer;
+    CRamLogDevice m_RamLog;
+    CLogger m_Logger;
+    CPedalCores m_Cores;
+    CRelay m_Relay;
+    CWatchdogService m_Watchdog;
+
+    pedal::StartupReport m_Startup;
+    bool m_AudioRunning = false;
+};

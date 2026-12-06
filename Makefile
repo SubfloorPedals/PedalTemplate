@@ -42,9 +42,13 @@ EFFECT ?= passthrough
 
 # circle-stdlib (Circle + newlib + libstdc++) for the Pi Zero 2 W: RASPPI=3,
 # AArch64 (implied by the aarch64 compiler). The configure arguments are
-# remembered in a stamp file; configure runs again only when they change.
+# remembered in a stamp file; configure runs again only when they change,
+# after a mrproper, as neither newlib nor Circle rebuild on changed defines.
+# The app's tree is built multi-core (ARM_ALLOW_MULTI_CORE, design D6), the
+# bootloader's single-core with the base arguments.
 CIRCLE_STDLIB         := $(REPO_ROOT)/external/circle-stdlib
-STDLIB_CONFIGURE_ARGS := -r 3 -p $(PREFIX64) --kernel-max-size $(KERNEL_MAX_SIZE_MB)
+STDLIB_BASE_ARGS      := -r 3 -p $(PREFIX64) --kernel-max-size $(KERNEL_MAX_SIZE_MB)
+STDLIB_CONFIGURE_ARGS := $(STDLIB_BASE_ARGS) -o ARM_ALLOW_MULTI_CORE
 STDLIB_STAMP          := $(CIRCLE_STDLIB)/.pedal-configure-args
 
 # circle-stdlib's configure needs bash >= 4 and GNU getopt. macOS ships
@@ -65,19 +69,24 @@ TOOLS_BUILD_DIR    := $(BUILD_DIR)/tools
 # SD card image (task group 11): tools/mkimage/mkimage.sh with the host
 # helper pedal_image, built from the host CMake project without sanitizers.
 IMAGE            := $(BUILD_DIR)/pedal.img
-APP_BIN          ?= $(BUILD_DIR)/app/app.bin
+APP_BIN          ?= $(BUILD_DIR)/app/$(EFFECT)/app.bin
 PEDAL_IMAGE_TOOL := $(TOOLS_BUILD_DIR)/pedal_image
 
 # The bootloader needs a single-core Circle (EnableChainBoot refuses
 # multi-core), the app a multi-core one, and ARM_ALLOW_MULTI_CORE is compiled
 # into the library. The bootloader therefore builds against its own copy of
 # circle-stdlib: the submodule's tracked files, copied again whenever the
-# submodule revision changes, configured with the same arguments (design D4).
+# submodule revision changes, configured without ARM_ALLOW_MULTI_CORE (design D4).
 BOOT_STDLIB_NAME    := circle-stdlib-boot
 BOOT_STDLIB         := $(BUILD_DIR)/$(BOOT_STDLIB_NAME)
 BOOT_SOURCE_STAMP   := $(BOOT_STDLIB)/.pedal-source
 BOOT_STDLIB_STAMP   := $(BOOT_STDLIB)/.pedal-configure-args
-BOOT_CONFIGURE_ARGS := $(STDLIB_CONFIGURE_ARGS)
+BOOT_CONFIGURE_ARGS := $(STDLIB_BASE_ARGS)
+
+# Application (task group 12): framework/ plus effects/$(EFFECT)/ and core/,
+# built out of tree by framework/Makefile, one directory per effect so that
+# objects of another effect never mix in.
+APP_BUILD_DIR := $(BUILD_DIR)/app/$(EFFECT)
 
 # Codec Zero bring-up spike (task group 2). Its log goes to the PL011 UART on
 # GPIO 14/15 (115200 baud); SPIKE_LOGDEV=tty1 logs to HDMI instead.
@@ -124,9 +133,13 @@ stdlib-tools: toolchain
 	    { echo "circle-stdlib needs GNU getopt (macOS: brew install gnu-getopt)" >&2; exit 1; }
 
 circle-stdlib: stdlib-tools
-	@if [ "$$(cat $(STDLIB_STAMP) 2>/dev/null)" != "$(STDLIB_CONFIGURE_ARGS)" ]; then \
+	@if [ ! -f $(CIRCLE_STDLIB)/Config.mk ] || \
+	   [ "$$(cat $(STDLIB_STAMP) 2>/dev/null)" != "$(STDLIB_CONFIGURE_ARGS)" ]; then \
 	    echo "circle-stdlib: configure $(STDLIB_CONFIGURE_ARGS)"; \
 	    rm -f $(STDLIB_STAMP); \
+	    if [ -f $(CIRCLE_STDLIB)/Config.mk ]; then \
+	        $(STDLIB_ENV) $(MAKE) -C $(CIRCLE_STDLIB) mrproper >/dev/null 2>&1; \
+	    fi; \
 	    cd $(CIRCLE_STDLIB) && $(STDLIB_ENV) bash ./configure $(STDLIB_CONFIGURE_ARGS) >/dev/null && \
 	    echo "$(STDLIB_CONFIGURE_ARGS)" > $(STDLIB_STAMP); \
 	fi
@@ -146,9 +159,13 @@ circle-stdlib-boot: stdlib-tools
 	        tar -xf - -C $(BOOT_STDLIB) && \
 	    echo "$$source" > $(BOOT_SOURCE_STAMP); \
 	fi
-	@if [ "$$(cat $(BOOT_STDLIB_STAMP) 2>/dev/null)" != "$(BOOT_CONFIGURE_ARGS)" ]; then \
+	@if [ ! -f $(BOOT_STDLIB)/Config.mk ] || \
+	   [ "$$(cat $(BOOT_STDLIB_STAMP) 2>/dev/null)" != "$(BOOT_CONFIGURE_ARGS)" ]; then \
 	    echo "circle-stdlib-boot: configure $(BOOT_CONFIGURE_ARGS)"; \
 	    rm -f $(BOOT_STDLIB_STAMP); \
+	    if [ -f $(BOOT_STDLIB)/Config.mk ]; then \
+	        $(STDLIB_ENV) $(MAKE) -C $(BOOT_STDLIB) mrproper >/dev/null 2>&1; \
+	    fi; \
 	    cd $(BOOT_STDLIB) && $(STDLIB_ENV) bash ./configure $(BOOT_CONFIGURE_ARGS) >/dev/null && \
 	    echo "$(BOOT_CONFIGURE_ARGS)" > $(BOOT_STDLIB_STAMP); \
 	fi
@@ -158,8 +175,11 @@ circle-stdlib-boot: stdlib-tools
 bootloader: circle-stdlib-boot
 	$(STDLIB_ENV) $(MAKE) -C $(REPO_ROOT)/bootloader STDLIB_DIR=$(BOOT_STDLIB)
 
+# Output: $(APP_BUILD_DIR)/app.bin; fails when it exceeds KERNEL_MAX_SIZE.
 app: circle-stdlib
-	@echo "app ($(EFFECT)): not implemented yet"
+	@mkdir -p $(APP_BUILD_DIR)
+	$(STDLIB_ENV) $(MAKE) -C $(APP_BUILD_DIR) -f $(REPO_ROOT)/framework/Makefile \
+	    REPO_ROOT=$(REPO_ROOT) EFFECT=$(EFFECT) KERNEL_MAX_SIZE_MB=$(KERNEL_MAX_SIZE_MB)
 
 image-tool:
 	$(CMAKE) -S $(REPO_ROOT)/tests -B $(TOOLS_BUILD_DIR) -DCMAKE_BUILD_TYPE=Release -DPEDAL_SANITIZE=OFF >/dev/null

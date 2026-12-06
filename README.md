@@ -94,8 +94,8 @@ and audio.
 | `make toolchain` | Install or verify the pinned compiler and Raspberry Pi firmware |
 | `make circle-stdlib` | Configure circle-stdlib (`RASPPI=3`, AArch64) and build it |
 | `make bootloader` | Build the bootloader `bootloader/kernel8.img` |
-| `make app EFFECT=passthrough` | Build `app.bin` for an effect (not implemented yet) |
-| `make image` | Build the SD card image `build/pedal.img` (`APP_BIN=<file>` picks the app image) |
+| `make app EFFECT=passthrough` | Build `build/app/<effect>/app.bin` for an effect; fails above `KERNEL_MAX_SIZE` |
+| `make image` | Build the SD card image `build/pedal.img` from the bootloader and `app.bin` (`APP_BIN=<file>` picks another app image) |
 | `make spike` | Build the Codec Zero bring-up spike as an SD card folder ([docs/dev/codec-zero.md](docs/dev/codec-zero.md)) |
 | `make test` | Build and run the host unit tests |
 | `make coverage` | Run the host tests and fail below 80 % line coverage of `core/` |

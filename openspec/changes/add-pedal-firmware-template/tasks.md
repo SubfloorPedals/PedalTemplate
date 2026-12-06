@@ -133,13 +133,13 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 12. Framework: startup skeleton
 
-- [ ] 12.1 Create the app Circle kernel skeleton with multi-core support that builds `app.bin`
-- [ ] 12.2 Drive the relay GPIO from the registered effect's `kHardware` low as the first action after Circle core init, before constructing the effect
-- [ ] 12.3 Implement the RAM log buffer that later flushes to partition 4
-- [ ] 12.4 Implement watchdog service on core 0 gated by core 1's block counter (2 s timeout)
-- [ ] 12.5 Implement the startup sequence from design D6 as an ordered list of steps with per-step error handling
-- [ ] 12.6 Implement the "degraded" path: codec failure keeps bypass but still starts USB
-- [ ] 12.7 Add a build-time size check that fails when `app.bin` exceeds `KERNEL_MAX_SIZE`
+- [x] 12.1 Create the app Circle kernel skeleton with multi-core support that builds `app.bin`
+- [x] 12.2 Drive the relay GPIO from the registered effect's `kHardware` low as the first action after Circle core init, before constructing the effect
+- [x] 12.3 Implement the RAM log buffer that later flushes to partition 4
+- [x] 12.4 Implement watchdog service on core 0 gated by core 1's block counter (2 s timeout)
+- [x] 12.5 Implement the startup sequence from design D6 as an ordered list of steps with per-step error handling
+- [x] 12.6 Implement the "degraded" path: codec failure keeps bypass but still starts USB
+- [x] 12.7 Add a build-time size check that fails when `app.bin` exceeds `KERNEL_MAX_SIZE`
 
 ## 13. Framework: storage
 
