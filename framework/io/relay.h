@@ -18,9 +18,10 @@
  *  limitations under the License.
  */
 
-// Bypass relay GPIO (design D12, true-bypass spec). Low = relay unpowered =
-// input wired to output (bypass); high = signal through the Codec Zero.
-// Engaging, with the mute ramp, belongs to the true-bypass task group.
+// Bypass relay GPIO (design D12, true-bypass spec, task 17.1). Low = relay
+// unpowered = input wired to output (bypass); high = signal through the Codec
+// Zero. The switching sequence with the mute and the fade is
+// pedal::BypassController's; this class only drives the pin.
 
 #pragma once
 
@@ -40,6 +41,13 @@ public:
     // BCM 9..27, which the build-time validator already rejects.
     bool Configure(pedal::Gpio gpio);
 
+    // After Configure: high (energized, through the codec) or low (bypass).
+    void SetEnergized(bool energized);
+
+    [[nodiscard]] bool Energized() const { return m_Energized; }
+
 private:
     CGPIOPin m_Pin;
+    bool m_Configured = false;
+    bool m_Energized = false;
 };

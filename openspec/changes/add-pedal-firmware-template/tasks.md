@@ -192,13 +192,13 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 17. True bypass
 
-- [ ] 17.1 Implement the relay driver (energize, de-energize, state query)
-- [ ] 17.2 Implement the footswitch handler with 20 ms debounce, owned by the framework
-- [ ] 17.3 Implement the engage sequence: mute, energize, wait operate time + 5 ms, ramp up
-- [ ] 17.4 Implement the bypass sequence: ramp down, de-energize
-- [ ] 17.5 Block engaging while the codec failed or an update is in progress
-- [ ] 17.6 Implement the power-on bypass modes (bypass, engaged, last) and save toggles under "last"
-- [ ] 17.7 Implement the status LED patterns (engaged, codec fault, update in progress)
+- [x] 17.1 Implement the relay driver (energize, de-energize, state query)
+- [x] 17.2 Implement the footswitch handler with 20 ms debounce, owned by the framework
+- [x] 17.3 Implement the engage sequence: mute, energize, wait operate time + 5 ms, ramp up
+- [x] 17.4 Implement the bypass sequence: ramp down, de-energize
+- [x] 17.5 Block engaging while the codec failed or an update is in progress
+- [x] 17.6 Implement the power-on bypass modes (bypass, engaged, last) and save toggles under "last"
+- [x] 17.7 Implement the status LED patterns (engaged, codec fault, update in progress)
 
 ## 18. USB link
 

@@ -22,10 +22,12 @@
 
 #include <circle/memory.h>
 #include <circle/synchronize.h>
+#include <pedal/bypass.h>
 #include <pedal/control_settings.h>
 #include <pedal/device_id.h>
 #include <pedal/effect_registration.h>
 #include <pedal/effect_settings.h>
+#include <pedal/status_indication.h>
 
 #include <chrono>
 #include <utility>
@@ -42,6 +44,20 @@ constexpr const char* kFrom = "pedal";
 constexpr unsigned kBaudRate = 115200;
 constexpr unsigned kCodecI2cBus = 1;  // GPIO 2/3 on the Codec Zero
 constexpr std::chrono::milliseconds kDropoutReportInterval{1000};
+// Upper bound for the fade to bypass before a reboot (about 14 ms).
+constexpr std::chrono::milliseconds kBypassBeforeRebootTimeout{100};
+
+const char* PowerOnModeName(pedal::BypassPowerOn mode) {
+    switch (mode) {
+        case pedal::BypassPowerOn::Last:
+            return "last state";
+        case pedal::BypassPowerOn::Bypassed:
+            return "bypassed";
+        case pedal::BypassPowerOn::Engaged:
+            return "engaged";
+    }
+    return "?";
+}
 
 std::chrono::milliseconds Now() {
     // CTimer's clock runs at 1 MHz.
@@ -72,6 +88,10 @@ bool CKernel::Initialize() {
     m_Startup = pedal::RunStartup(*this);
     LogSummary();
     m_AudioRunning = m_Startup.Outcome(StartupStep::AudioStart) == StepOutcome::Done;
+    // Also in the degraded path: the LED shows the fault.
+    if (!m_Startup.halted) {
+        m_StatusLed.Configure(pedal::kRegisteredEffect.hardware->statusLed);
+    }
     return !m_Startup.halted;
 }
 
@@ -100,6 +120,7 @@ TShutdownMode CKernel::Run() {
             ReportDropouts(now);
         }
         PollControls(now);
+        PollBypass(now);
         if (storage) {
             m_Settings.Poll(now);
             m_LogWriter.Poll(now);
@@ -107,10 +128,8 @@ TShutdownMode CKernel::Run() {
         // To come: USB link, update session.
         WaitForInterrupt();  // the 100 Hz timer tick wakes the loop at the latest
     }
-    // A ramped mute before the reset, which drops the relay to bypass.
-    if (m_AudioRunning) {
-        static_cast<void>(m_Codec.SetMute(true));
-    }
+    // The reset would drop the relay without the fade.
+    BypassForReboot();
     // Pending settings and log text reach the card before the reset.
     if (storage) {
         if (!m_Settings.Flush(Now())) {
@@ -200,9 +219,7 @@ bool CKernel::InitEffect() {
 }
 
 StepResult CKernel::StartControls() {
-    if (!m_Controls.Declared()) {
-        return StepResult::NotNeeded;
-    }
+    // Also without declared controls: the footswitch is sampled here.
     const pedal::ControlList& controls = pedal::kRegisteredEffect.hardware->controls;
     // The stored values, clamped to the declarations (settings-storage spec).
     pedal::ControlValueMap stored = m_Settings.Payload().framework.controls;
@@ -261,10 +278,13 @@ bool CKernel::StartAudio() {
         m_Logger.Write(kFrom, LogError, "no audio stream or no effect to process audio");
         return false;
     }
-    m_AudioEngine.Prepare(*m_Sound, *m_pEffect);
+    // The effect's output passes the fade, silent until the pedal engages.
+    m_Output.emplace(*m_pEffect);
+    m_AudioEngine.Prepare(*m_Sound, *m_Output);
     m_Cores.StartAudio(m_AudioEngine);
-    // The output was muted since the codec was configured; the unmute ramps.
-    return m_Codec.SetMute(false);
+    // The codec stays muted since its configuration; the bypass sequence
+    // unmutes it once the relay has switched.
+    return true;
 }
 
 void CKernel::ReportDropouts(std::chrono::milliseconds now) {
@@ -277,6 +297,80 @@ void CKernel::ReportDropouts(std::chrono::milliseconds now) {
                    static_cast<unsigned long long>(dropouts - m_ReportedDropouts));
     m_ReportedDropouts = dropouts;
     m_LastDropoutReport = now;
+}
+
+void CKernel::RestoreBypass() {
+    const pedal::BypassSettings& bypass = m_Settings.Payload().framework.bypass;
+    const bool engaged = pedal::PowerOnEngaged(bypass);
+    m_Logger.Write(kFrom, LogNotice, "bypass: power-on mode %s: %s",
+                   PowerOnModeName(bypass.powerOn), engaged ? "engaging" : "bypassed");
+    // The main loop runs the sequence once core 1 completes blocks.
+    m_Bypass.Request(engaged);
+}
+
+void CKernel::PollBypass(std::chrono::milliseconds now) {
+    // The audio path counts only while core 1 completes blocks: a stall drops
+    // the relay within milliseconds instead of waiting for the watchdog.
+    const bool alive = m_AudioRunning && m_AudioActivity.Update(m_Cores.AudioBlocks(), now);
+    if (m_AudioAlive && !alive) {
+        m_Logger.Write(kFrom, LogError, "audio: core 1 stopped completing blocks, bypassing");
+    }
+    m_AudioAlive = alive;
+    m_Bypass.SetAudioPath(alive);
+
+    for (std::uint32_t presses = m_Controls.TakeFootswitchPresses(); presses > 0; --presses) {
+        if (!m_Bypass.Toggle()) {
+            m_Logger.Write(kFrom, LogWarning, "footswitch: %s, staying in bypass",
+                           m_Bypass.Updating() ? "update in progress" : "no audio path");
+            continue;
+        }
+        if (pedal::SavesBypassToggles(m_Settings.Payload().framework.bypass)) {
+            m_Settings.Change().framework.bypass.engaged = m_Bypass.Target();
+        }
+    }
+
+    switch (m_Bypass.Poll(now, *this)) {
+        case pedal::BypassEvent::None:
+            break;
+        case pedal::BypassEvent::Engaged:
+            m_Logger.Write(kFrom, LogNotice, "engaged");
+            break;
+        case pedal::BypassEvent::Bypassed:
+            m_Logger.Write(kFrom, LogNotice, "bypassed");
+            break;
+        case pedal::BypassEvent::CodecFault:
+            m_Logger.Write(kFrom, LogError, "codec mute failed: bypassed, engaging blocked");
+            break;
+    }
+
+    m_StatusLed.Set(pedal::StatusLedOn(
+        pedal::SelectIndication(m_Bypass.Updating(), m_Bypass.AudioFault(), m_Bypass.Engaging()),
+        now));
+}
+
+void CKernel::BypassForReboot() {
+    // Not saved: under "last state" the pedal comes back as the player left it.
+    m_Bypass.Request(false);
+    const std::chrono::milliseconds deadline = Now() + kBypassBeforeRebootTimeout;
+    while (m_Bypass.Phase() != pedal::BypassPhase::Bypassed && Now() < deadline) {
+        static_cast<void>(m_Bypass.Poll(Now(), *this));
+    }
+    m_Relay.SetEnergized(false);
+    m_StatusLed.Set(false);
+}
+
+void CKernel::SetRelayEnergized(bool energized) noexcept {
+    m_Relay.SetEnergized(energized);
+}
+
+bool CKernel::SetCodecMuted(bool muted) noexcept {
+    return m_Codec.SetMute(muted);
+}
+
+void CKernel::SetOutputRamp(bool up) noexcept {
+    if (m_Output.has_value()) {
+        m_Output->SetUp(up);
+    }
 }
 
 StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
@@ -314,8 +408,10 @@ StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
             return StartControls();
         case StartupStep::AudioStart:
             return StartAudio() ? StepResult::Done : StepResult::Failed;
-        case StartupStep::UsbLink:        // task group 18
-        case StartupStep::BypassRestore:  // task group 17
+        case StartupStep::BypassRestore:
+            RestoreBypass();
+            return StepResult::Done;
+        case StartupStep::UsbLink:  // task group 18
             return NotImplemented(step);
     }
     return StepResult::Failed;  // not reached: every enumerator is handled above

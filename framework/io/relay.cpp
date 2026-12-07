@@ -31,5 +31,15 @@ bool CRelay::Configure(pedal::Gpio gpio) {
     m_Pin.AssignPin(gpio.number);
     m_Pin.SetMode(GPIOModeOutput, TRUE);
     m_Pin.Write(LOW);
+    m_Configured = true;
+    m_Energized = false;
     return true;
+}
+
+void CRelay::SetEnergized(bool energized) {
+    if (!m_Configured) {
+        return;  // never driven: the pull-downs keep the relay in bypass
+    }
+    m_Pin.Write(energized ? HIGH : LOW);
+    m_Energized = energized;
 }
