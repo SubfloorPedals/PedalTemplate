@@ -80,9 +80,15 @@ inline constexpr Gpio kSpi0Sclk{.number = 11};
 // --- Controls ------------------------------------------------------------------
 
 enum class ControlType : std::uint8_t {
-    Switch,         // a GPIO contact to ground: value 0 (open) or 1 (closed)
+    Switch,         // a GPIO contact to ground: value 0 or 1 (SwitchMode)
     Encoder,        // a rotary encoder on two GPIO contacts
     Potentiometer,  // a potentiometer on an MCP3008 channel
+};
+
+// How a switch contact gives its value.
+enum class SwitchMode : std::uint8_t {
+    Toggle,  // a momentary push button: each press flips 0 and 1; restored at power-on
+    Level,   // a latching switch: 1 while closed; the contact decides, also at power-on
 };
 
 inline constexpr std::uint8_t kMcp3008Channels = 8;
@@ -95,22 +101,25 @@ struct Control {
     std::string_view id;    // stable key in the settings and on the USB link
     std::string_view name;  // display name
     ControlType type = ControlType::Switch;
-    std::optional<Gpio> pinA;                // switch contact, or encoder contact A
-    std::optional<Gpio> pinB;                // encoder contact B
-    std::optional<std::uint8_t> adcChannel;  // potentiometer: MCP3008 channel 0..7
+    SwitchMode switchMode = SwitchMode::Toggle;  // switch only
+    std::optional<Gpio> pinA;                    // switch contact, or encoder contact A
+    std::optional<Gpio> pinB;                    // encoder contact B
+    std::optional<std::uint8_t> adcChannel;      // potentiometer: MCP3008 channel 0..7
     ValueRange range{.minimum = 0.0F, .maximum = 1.0F, .step = 1.0F};
     float defaultValue = 0.0F;
     std::uint8_t transitionsPerDetent = kFullStepTransitions;  // encoder: 4 full step, 2 half step
 };
 
 [[nodiscard]] constexpr Control SwitchControl(std::string_view id, std::string_view name, Gpio pin,
-                                              bool closedByDefault = false) {
+                                              SwitchMode mode = SwitchMode::Toggle,
+                                              bool onByDefault = false) {
     Control control{};
     control.id = id;
     control.name = name;
     control.type = ControlType::Switch;
+    control.switchMode = mode;
     control.pinA = pin;
-    control.defaultValue = closedByDefault ? 1.0F : 0.0F;
+    control.defaultValue = onByDefault ? 1.0F : 0.0F;
     return control;
 }
 

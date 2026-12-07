@@ -25,7 +25,7 @@ include $(REPO_ROOT)/external/circle-stdlib/Config.mk
 
 # Every source by file name; vpath finds it, its object lands here.
 FRAMEWORK_SOURCES := main.cpp kernel.cpp cores.cpp watchdog_service.cpp syscalls.cpp \
-                     io/relay.cpp \
+                     io/relay.cpp io/controls.cpp io/mcp3008.cpp \
                      audio/da7212_controller.cpp audio/sound_device.cpp audio/audio_engine.cpp \
                      storage/ram_log.cpp storage/sd_card.cpp storage/settings_volume.cpp \
                      storage/settings_store.cpp storage/log_writer.cpp \

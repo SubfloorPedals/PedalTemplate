@@ -181,14 +181,14 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 16. Controls
 
-- [ ] 16.1 Implement GPIO switch controls using the core debouncer
-- [ ] 16.2 Implement rotary encoder controls using the core quadrature decoder
-- [ ] 16.3 Define the `IAdc` interface
-- [ ] 16.4 Implement the MCP3008 driver on Circle's SPI0 master (single-ended channel read)
-- [ ] 16.5 Detect a missing MCP3008 at startup, log it and keep potentiometer controls at stored values
-- [ ] 16.6 Sample declared potentiometer channels at 200 Hz on core 0 through the core filter and pickup logic
-- [ ] 16.7 Publish control values as lock-free atomics in `ControlValues`
-- [ ] 16.8 Persist encoder, switch and potentiometer values through the settings writer and restore them at startup
+- [x] 16.1 Implement GPIO switch controls using the core debouncer
+- [x] 16.2 Implement rotary encoder controls using the core quadrature decoder
+- [x] 16.3 Define the `IAdc` interface
+- [x] 16.4 Implement the MCP3008 driver on Circle's SPI0 master (single-ended channel read)
+- [x] 16.5 Detect a missing MCP3008 at startup, log it and keep potentiometer controls at stored values
+- [x] 16.6 Sample declared potentiometer channels at 200 Hz on core 0 through the core filter and pickup logic
+- [x] 16.7 Publish control values as lock-free atomics in `ControlValues`
+- [x] 16.8 Persist encoder, switch and potentiometer values through the settings writer and restore them at startup
 
 ## 17. True bypass
 

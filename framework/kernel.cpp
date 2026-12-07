@@ -22,6 +22,7 @@
 
 #include <circle/memory.h>
 #include <circle/synchronize.h>
+#include <pedal/control_settings.h>
 #include <pedal/device_id.h>
 #include <pedal/effect_registration.h>
 #include <pedal/effect_settings.h>
@@ -61,7 +62,8 @@ CKernel::CKernel()
       m_LogWriter(m_RamLog),
       m_BootState(m_SdCard),
       m_I2CMaster(kCodecI2cBus),
-      m_Codec(&m_I2CMaster, &m_Timer) {}
+      m_Codec(&m_I2CMaster, &m_Timer),
+      m_Controls(&m_Interrupt, *pedal::kRegisteredEffect.hardware, m_ControlValues) {}
 
 bool CKernel::Initialize() {
     if (!InitializeCircle()) {
@@ -97,6 +99,7 @@ TShutdownMode CKernel::Run() {
         if (m_AudioRunning) {
             ReportDropouts(now);
         }
+        PollControls(now);
         if (storage) {
             m_Settings.Poll(now);
             m_LogWriter.Poll(now);
@@ -196,6 +199,35 @@ bool CKernel::InitEffect() {
     return true;
 }
 
+StepResult CKernel::StartControls() {
+    if (!m_Controls.Declared()) {
+        return StepResult::NotNeeded;
+    }
+    const pedal::ControlList& controls = pedal::kRegisteredEffect.hardware->controls;
+    // The stored values, clamped to the declarations (settings-storage spec).
+    pedal::ControlValueMap stored = m_Settings.Payload().framework.controls;
+    const pedal::StoredControls prepared = pedal::PrepareStoredControls(controls, stored);
+    for (const pedal::ClampedControl& clamped : prepared.clamped) {
+        m_Logger.Write(kFrom, LogWarning, "control %s: stored value %f out of range, using %f",
+                       clamped.id.c_str(), static_cast<double>(clamped.stored),
+                       static_cast<double>(clamped.applied));
+    }
+    if (prepared.Changed()) {
+        m_Settings.Change().framework.controls = std::move(stored);
+    }
+    return m_Controls.Start(prepared.values, Now()) ? StepResult::Done : StepResult::Failed;
+}
+
+void CKernel::PollControls(std::chrono::milliseconds now) {
+    m_Controls.Poll(now);
+    // Moved controls go into the live settings; the writer saves them later.
+    if (const std::uint32_t changed = m_Controls.TakeChanges(); changed != 0) {
+        pedal::RecordControlChanges(m_Settings.Change(),
+                                    pedal::kRegisteredEffect.hardware->controls, m_ControlValues,
+                                    changed);
+    }
+}
+
 bool CKernel::StartCodec() {
     if (!m_I2CMaster.Initialize()) {
         m_Logger.Write(kFrom, LogError, "I2C %u not available", kCodecI2cBus);
@@ -278,9 +310,10 @@ StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
             return StartCodec() ? StepResult::Done : StepResult::Failed;
         case StartupStep::AudioStream:
             return StartAudioStream() ? StepResult::Done : StepResult::Failed;
+        case StartupStep::Controls:
+            return StartControls();
         case StartupStep::AudioStart:
             return StartAudio() ? StepResult::Done : StepResult::Failed;
-        case StartupStep::Controls:       // task groups 16, 17
         case StartupStep::UsbLink:        // task group 18
         case StartupStep::BypassRestore:  // task group 17
             return NotImplemented(step);

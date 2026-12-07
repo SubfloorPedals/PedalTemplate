@@ -23,9 +23,10 @@
 //      timer, the other cores.
 //   2. The startup sequence of pedal::RunStartup, beginning with the relay
 //      pin of the registered effect, driven low.
-//   3. The main loop: watchdog, settings writer, log writer, dropout
-//      reports, and later USB and the update session. It ends only for a reboot the framework
-//      requested, after pending settings and log text are on the card.
+//   3. The main loop: watchdog, potentiometers and control changes,
+//      settings writer, log writer, dropout reports, and later USB and the update session. It ends
+//      only for a reboot the framework requested, after pending settings and log text are on the
+//      card.
 //
 // Pins: the PL011 UART on GPIO 14/15 (115200 baud) carries a copy of the log;
 // the Codec Zero takes I2C1 on GPIO 2/3 and I2S on GPIO 18 to 21; every other
@@ -54,6 +55,7 @@
 #include "audio/da7212_controller.h"
 #include "audio/sound_device.h"
 #include "cores.h"
+#include "io/controls.h"
 #include "io/relay.h"
 #include "storage/boot_state_store.h"
 #include "storage/log_writer.h"
@@ -91,6 +93,8 @@ private:
     bool StartStorage();
     void SetUpEffect();
     bool InitEffect();
+    pedal::StepResult StartControls();
+    void PollControls(std::chrono::milliseconds now);
     bool StartCodec();
     bool StartAudioStream();
     bool StartAudio();
@@ -127,6 +131,7 @@ private:
     CAudioEngine m_AudioEngine;
     pedal::EffectBase* m_pEffect = nullptr;  // constructed at the effect-setup step
     pedal::ControlValues m_ControlValues;    // written by the controls, read by the effect
+    CControls m_Controls;                    // switches, encoders, potentiometers
 
     pedal::StartupReport m_Startup;
     bool m_AudioRunning = false;
