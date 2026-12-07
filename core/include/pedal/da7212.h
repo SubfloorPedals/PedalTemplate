@@ -24,6 +24,8 @@
 
 #pragma once
 
+#include <pedal/audio_config.h>
+
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -168,6 +170,41 @@ enum class SampleRate : std::uint8_t {
     Hz96000 = 0x0F,
 };
 
+inline constexpr std::uint32_t kSysClk44k1Family = 11'289'600;  // 256 x 44.1 kHz
+inline constexpr std::uint32_t kSysClk48kFamily = 12'288'000;   // 256 x 48 kHz
+
+// SR code for a stream rate, nothing for a rate the controller does not support.
+constexpr std::optional<SampleRate> SampleRateCode(std::uint32_t hz) {
+    switch (hz) {
+        case kRate44k1Hz:
+            return SampleRate::Hz44100;
+        case kRate48kHz:
+            return SampleRate::Hz48000;
+        case kRate96kHz:
+            return SampleRate::Hz96000;
+        default:
+            return std::nullopt;
+    }
+}
+
+// System clock the PLL must produce for a rate: the 44.1 kHz family runs from
+// 11.2896 MHz, the 48 kHz family (48 and 96 kHz) from 12.288 MHz.
+constexpr std::uint32_t SystemClockHz(SampleRate rate) {
+    return rate == SampleRate::Hz44100 ? kSysClk44k1Family : kSysClk48kFamily;
+}
+
+// HP_x_GAIN (0x48, 0x49): 6 bits, 1 dB per step, 0x00 = -57 dB, 0x39 = 0 dB,
+// 0x3F = +6 dB.
+inline constexpr int kHpGainMinDb = -57;
+inline constexpr int kHpGainMaxDb = 6;
+
+constexpr std::optional<std::uint8_t> HpGainValue(int db) {
+    if (db < kHpGainMinDb || db > kHpGainMaxDb) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint8_t>(db - kHpGainMinDb);
+}
+
 // --- PLL -----------------------------------------------------------------------
 
 // PLL_INDIV (PLL_CTRL[3:2]): MCLK range and the input divider it selects (Table 35).
@@ -275,5 +312,58 @@ inline constexpr std::array<RegValue, 10> kResetSignature{{
     {.reg = Reg::AuxLGain, .value = 0x35},
     {.reg = Reg::HpLGain, .value = 0x39},
 }};
+
+// --- Audio path ------------------------------------------------------------------
+//
+// The routing the Codec Zero spike writes (docs/dev/codec-zero.md, "Registers
+// used"), with the DAC fed from the DAI. Provisional until the change
+// `hardware-tests` confirms it on hardware.
+
+inline constexpr std::uint8_t kCtrlAmpRamp = kCtrlAmpEnable | kCtrlRamp;
+inline constexpr std::uint8_t kCtrlAmpMix = kCtrlAmpEnable | kCtrlMixEnable;
+
+// DAI_CTRL: DAI on, DATOUT driven, 24-bit words, I2S format.
+inline constexpr std::uint8_t kDaiCtrlI2s24 =
+    kDaiCtrlEnable | kDaiCtrlOutputEnable | kDaiCtrlWordLength24 | kDaiCtrlFormatI2s;
+
+// AUX in -> input mixer -> ADC; the DAC takes the DAI.
+inline constexpr std::array<RegValue, 15> kInputPath{{
+    {.reg = Reg::AuxLGain, .value = kAuxGain0dB},
+    {.reg = Reg::AuxRGain, .value = kAuxGain0dB},
+    {.reg = Reg::AuxLCtrl, .value = kCtrlAmpRamp},
+    {.reg = Reg::AuxRCtrl, .value = kCtrlAmpRamp},
+    {.reg = Reg::MixinLSelect, .value = kMixinSelectAux},
+    {.reg = Reg::MixinRSelect, .value = kMixinSelectAux},
+    {.reg = Reg::MixinLGain, .value = kMixinGain0dB},
+    {.reg = Reg::MixinRGain, .value = kMixinGain0dB},
+    {.reg = Reg::MixinLCtrl, .value = kCtrlAmpMix},
+    {.reg = Reg::MixinRCtrl, .value = kCtrlAmpMix},
+    {.reg = Reg::AdcLGain, .value = kAdcGain0dB},
+    {.reg = Reg::AdcRGain, .value = kAdcGain0dB},
+    {.reg = Reg::AdcLCtrl, .value = kCtrlAmpRamp},
+    {.reg = Reg::AdcRCtrl, .value = kCtrlAmpRamp},
+    {.reg = Reg::DigRoutingDac, .value = kDigRoutingDacFromDai},
+}};
+
+// DAC -> output mixer; the headphone amplifiers, which drive AUX OUT, get
+// their gain here and are switched on separately (HpCtrlValue), after the
+// charge pump that supplies them.
+inline constexpr std::array<RegValue, 8> kOutputPath{{
+    {.reg = Reg::DacLGain, .value = kDacGain0dB},
+    {.reg = Reg::DacRGain, .value = kDacGain0dB},
+    {.reg = Reg::DacLCtrl, .value = kCtrlAmpRamp},
+    {.reg = Reg::DacRCtrl, .value = kCtrlAmpRamp},
+    {.reg = Reg::MixoutLSelect, .value = kMixoutSelectDac},
+    {.reg = Reg::MixoutRSelect, .value = kMixoutSelectDac},
+    {.reg = Reg::MixoutLCtrl, .value = kCtrlAmpMix},
+    {.reg = Reg::MixoutRCtrl, .value = kCtrlAmpMix},
+}};
+
+// HP_x_CTRL: amplifier on, output enabled, gain ramp on, so that mute and
+// volume changes ramp instead of stepping (click suppression).
+constexpr std::uint8_t HpCtrlValue(bool muted) {
+    const auto value = static_cast<std::uint8_t>(kCtrlAmpRamp | kCtrlOutputEnable);
+    return muted ? static_cast<std::uint8_t>(value | kCtrlMute) : value;
+}
 
 }  // namespace pedal::da7212

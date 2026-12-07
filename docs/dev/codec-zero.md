@@ -2,7 +2,7 @@
 
 Working notes for task group 2 of the OpenSpec change `add-pedal-firmware-template` (the spike) and the change `hardware-tests` (running it on hardware). The spike app lives in [spikes/codec-zero/](../../spikes/codec-zero/). Register constants and the PLL calculation are in [core/include/pedal/da7212.h](../../core/include/pedal/da7212.h), which the framework's sound controller reuses.
 
-Status: the register sequence below is derived from the datasheet. The hardware results (section "Results") are still open.
+Status: the register sequence below is derived from the datasheet. The hardware results (section "Results") are still open. The framework's sound controller (`framework/audio/da7212_controller.cpp`, data in `core/include/pedal/da7212.h`) uses the same sequence provisionally; correct both when the results differ.
 
 ## Hardware facts
 

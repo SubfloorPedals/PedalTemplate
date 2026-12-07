@@ -147,3 +147,55 @@ TEST_CASE("reset-default signature lists registers with documented defaults") {
     CHECK(foundSr);
     CHECK(foundPllCtrl);
 }
+
+TEST_CASE("stream rates map to SR codes and system clocks") {
+    using pedal::da7212::SampleRate;
+    using pedal::da7212::SampleRateCode;
+    using pedal::da7212::SystemClockHz;
+    CHECK(SampleRateCode(pedal::kRate48kHz) == SampleRate::Hz48000);
+    CHECK(SampleRateCode(pedal::kRate44k1Hz) == SampleRate::Hz44100);
+    CHECK(SampleRateCode(pedal::kRate96kHz) == SampleRate::Hz96000);
+    CHECK_FALSE(SampleRateCode(32'000).has_value());
+    CHECK(SystemClockHz(SampleRate::Hz48000) == kSysClk48k);
+    CHECK(SystemClockHz(SampleRate::Hz96000) == kSysClk48k);
+    CHECK(SystemClockHz(SampleRate::Hz44100) == kSysClk44k1);
+    // The build-time rate is one the controller can configure.
+    CHECK(SampleRateCode(pedal::kSampleRateHz).has_value());
+}
+
+TEST_CASE("headphone gain is 1 dB per step around 0x39 = 0 dB") {
+    using pedal::da7212::HpGainValue;
+    CHECK(HpGainValue(0) == pedal::da7212::kHpGain0dB);
+    CHECK(HpGainValue(pedal::da7212::kHpGainMinDb) == 0x00);
+    CHECK(HpGainValue(pedal::da7212::kHpGainMaxDb) == 0x3F);
+    CHECK(HpGainValue(-8) == 0x31);  // Raspberry Pi's AUX OUT profile value
+    CHECK_FALSE(HpGainValue(pedal::da7212::kHpGainMinDb - 1).has_value());
+    CHECK_FALSE(HpGainValue(pedal::da7212::kHpGainMaxDb + 1).has_value());
+}
+
+TEST_CASE("audio path matches the register table in docs/dev/codec-zero.md") {
+    namespace da = pedal::da7212;
+    CHECK(da::kDaiCtrlI2s24 == 0xC8);
+    CHECK(da::HpCtrlValue(false) == 0xA8);
+    CHECK(da::HpCtrlValue(true) == 0xE8);
+
+    const auto valueOf = [](auto const& steps, da::Reg reg) -> int {
+        for (const auto& step : steps) {
+            if (step.reg == reg) {
+                return step.value;
+            }
+        }
+        return -1;
+    };
+    CHECK(valueOf(da::kInputPath, da::Reg::AuxLCtrl) == 0xA0);
+    CHECK(valueOf(da::kInputPath, da::Reg::MixinRCtrl) == 0x88);
+    CHECK(valueOf(da::kInputPath, da::Reg::AdcLGain) == 0x6F);
+    CHECK(valueOf(da::kInputPath, da::Reg::DigRoutingDac) == 0x32);  // DAC from the DAI
+    CHECK(valueOf(da::kOutputPath, da::Reg::DacRCtrl) == 0xA0);
+    CHECK(valueOf(da::kOutputPath, da::Reg::MixoutLSelect) == 0x08);
+    CHECK(valueOf(da::kOutputPath, da::Reg::MixoutRCtrl) == 0x88);
+    // Both channels of every stage.
+    CHECK(valueOf(da::kInputPath, da::Reg::AuxRCtrl) == valueOf(da::kInputPath, da::Reg::AuxLCtrl));
+    CHECK(valueOf(da::kOutputPath, da::Reg::DacLGain) ==
+          valueOf(da::kOutputPath, da::Reg::DacRGain));
+}

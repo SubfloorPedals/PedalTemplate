@@ -36,6 +36,8 @@ namespace {
 
 constexpr const char* kFrom = "pedal";
 constexpr unsigned kBaudRate = 115200;
+constexpr unsigned kCodecI2cBus = 1;  // GPIO 2/3 on the Codec Zero
+constexpr std::chrono::milliseconds kDropoutReportInterval{1000};
 
 std::chrono::milliseconds Now() {
     // CTimer's clock runs at 1 MHz.
@@ -54,7 +56,9 @@ CKernel::CKernel()
       m_EMMC(&m_Interrupt, &m_Timer),
       m_Settings(m_SettingsVolume),
       m_LogWriter(m_RamLog),
-      m_BootState(m_SdCard) {}
+      m_BootState(m_SdCard),
+      m_I2CMaster(kCodecI2cBus),
+      m_Codec(&m_I2CMaster, &m_Timer) {}
 
 bool CKernel::Initialize() {
     if (!InitializeCircle()) {
@@ -87,12 +91,19 @@ TShutdownMode CKernel::Run() {
     while (!m_RebootRequested) {
         const std::chrono::milliseconds now = Now();
         m_Watchdog.Service(now, m_Cores.AudioBlocks(), m_AudioRunning);
+        if (m_AudioRunning) {
+            ReportDropouts(now);
+        }
         if (storage) {
             m_Settings.Poll(now);
             m_LogWriter.Poll(now);
         }
         // To come: USB link, update session.
         WaitForInterrupt();  // the 100 Hz timer tick wakes the loop at the latest
+    }
+    // A ramped mute before the reset, which drops the relay to bypass.
+    if (m_AudioRunning) {
+        static_cast<void>(m_Codec.SetMute(true));
     }
     // Pending settings and log text reach the card before the reset.
     if (storage) {
@@ -129,6 +140,57 @@ bool CKernel::StartStorage() {
     return true;
 }
 
+bool CKernel::StartCodec() {
+    if (!m_I2CMaster.Initialize()) {
+        m_Logger.Write(kFrom, LogError, "I2C %u not available", kCodecI2cBus);
+        return false;
+    }
+    return m_Codec.Probe() && m_Codec.Configure();
+}
+
+bool CKernel::StartAudioStream() {
+    m_Sound.emplace(&m_Interrupt, &m_Codec);
+    if (!m_Sound->AllocateQueues()) {
+        return false;
+    }
+    if (!m_Sound->Start()) {
+        m_Logger.Write(kFrom, LogError, "I2S stream did not start");
+        return false;
+    }
+    if constexpr (pedal::kCodecClockMode == pedal::CodecClockMode::PiMaster) {
+        // The codec PLL can follow the Pi's word clock only once it runs.
+        if (!m_Codec.StartSampleRateMatching()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CKernel::StartAudio() {
+    // The rules skip this step without the stream and the effect; the checks
+    // keep it safe on its own.
+    if (!m_Sound.has_value() || m_pProcessor == nullptr) {
+        m_Logger.Write(kFrom, LogError, "no audio stream or no effect to process audio");
+        return false;
+    }
+    m_AudioEngine.Prepare(*m_Sound, *m_pProcessor);
+    m_Cores.StartAudio(m_AudioEngine);
+    // The output was muted since the codec was configured; the unmute ramps.
+    return m_Codec.SetMute(false);
+}
+
+void CKernel::ReportDropouts(std::chrono::milliseconds now) {
+    const std::uint64_t dropouts = m_AudioEngine.Dropouts();
+    if (dropouts == m_ReportedDropouts || now - m_LastDropoutReport < kDropoutReportInterval) {
+        return;
+    }
+    m_Logger.Write(kFrom, LogWarning, "audio: %llu dropouts (%llu since the last report)",
+                   static_cast<unsigned long long>(dropouts),
+                   static_cast<unsigned long long>(dropouts - m_ReportedDropouts));
+    m_ReportedDropouts = dropouts;
+    m_LastDropoutReport = now;
+}
+
 StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
     switch (step) {
         case StartupStep::RelayBypass:
@@ -151,12 +213,15 @@ StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
         case StartupStep::SettingsLoad:
             m_Settings.Load(available.Has(Capability::Storage));
             return StepResult::Done;
+        case StartupStep::Codec:
+            return StartCodec() ? StepResult::Done : StepResult::Failed;
+        case StartupStep::AudioStream:
+            return StartAudioStream() ? StepResult::Done : StepResult::Failed;
+        case StartupStep::AudioStart:
+            return StartAudio() ? StepResult::Done : StepResult::Failed;
         case StartupStep::EffectSetup:    // task group 15
-        case StartupStep::Codec:          // task group 14
-        case StartupStep::AudioStream:    // task group 14
         case StartupStep::Controls:       // task groups 16, 17
         case StartupStep::EffectInit:     // task group 15
-        case StartupStep::AudioStart:     // task group 14
         case StartupStep::UsbLink:        // task group 18
         case StartupStep::BypassRestore:  // task group 17
             return NotImplemented(step);

@@ -247,6 +247,10 @@ The skeleton is implemented in `framework/` (`make app` → `build/app/<effect>/
 - **RAM log.** Circle's logger writes into `CRamLogDevice` (`framework/storage/ram_log.h`): a 64 KiB ring (`pedal::LogBuffer`) in BSS that keeps the newest text and counts the overwritten bytes, so the log writer (task group 13) can report a gap. Each write is also copied to the UART. The logger calls the device outside its own lock, from any core and from interrupt handlers, so the ring has its own IRQ-level spin lock; core 1 must not log.
 - **Cores.** The app's circle-stdlib tree is configured with `ARM_ALLOW_MULTI_CORE`; the bootloader's tree is not. `CPedalCores` (`framework/cores.h`) starts cores 1 to 3 with Circle's core services. Core 1 waits for `StartAudio(IAudioLoop&)`, then loops over `ProcessBlock()` and counts blocks in a lock-free atomic; cores 2 and 3 halt until the display and DSP APIs need them. The main loop sleeps in `WFI` between iterations; the 100 Hz timer tick wakes it.
 - **Build.** `framework/Makefile` runs in `build/app/<effect>/` and finds sources through `vpath`, so objects of two effects never mix and the source tree stays clean; source file names must therefore be unique. The size check fails the build when `app.bin` exceeds `KERNEL_MAX_SIZE`, or when the image in memory up to `_end`, BSS included, does: Circle puts the kernel stacks right after `KERNEL_MAX_SIZE`.
+- **Audio settings.** Sample rate, block size, queue depth and the codec clock mode are build-time constants in `core/include/pedal/audio_config.h` (48 kHz, 64 frames, 2 blocks, codec master), with compile-time checks: a rate the DA7212 controller supports (44.1, 48 or 96 kHz) and 16 to 1024 frames.
+- **I2S stream.** One DMA chunk per block, input and output; read and write queues of 2 blocks of signed 24-bit samples in 32-bit words. The Pi's PCM block is clock slave in codec-master mode. The stream starts at the audio-stream step, the audio loop only at the audio start.
+- **Audio loop.** `CAudioEngine` (`framework/audio/audio_engine.h`) implements `IAudioLoop`: core 1 polls the read queue every 20 µs until a block is there, reads it, and `AudioBlockBuffers` (`core/include/pedal/audio_convert.h`, host-tested) de-interleaves it into float spans, hands the effect a silent output, and converts back, clamping to -1.0 .. 1.0 and turning NaN into silence. Both directions scale by 2^23, so passthrough is bit-transparent. Before core 1 starts, the queues are emptied (only the queues: the I2S device's own `Flush` also clears the PCM FIFOs of the running stream) and one block of silence is queued. Circle's queue calls take a spin lock shared with the DMA interrupt only, never with non-real-time code. The polling wait was chosen over Circle's have-data callback, which fires only when the read queue is half full, too late at a depth of 2 blocks.
+- **Dropouts.** A block counts as a dropout when the read queue was full when core 1 came for it (input was discarded and the output ran dry), or when the write queue had no room. Core 1 counts in a lock-free atomic; the main loop logs new dropouts at most once per second. The effect itself plugs in through `pedal::IAudioProcessor` (`core/include/pedal/audio_block.h`), set by the effect API (task group 15); until then the effect-init step fails and the audio start is skipped.
 - **UART.** The serial device runs interrupt driven, so a log line goes into its transmit buffer. A polled UART busy-waits for every character, about 7 ms per line at 115200 baud: on core 0 that stalls the main loop, and in an interrupt handler that logs it delays every other interrupt on the core by longer than the two-block audio queue.
 
 ### D7. DA7212 sound controller
@@ -260,17 +264,24 @@ Every DA7212 clock mode needs MCLK, which the board supplies from an onboard 11.
 - the codec as I2S clock master, its PLL generating the 12.288 MHz system clock from MCLK (Raspberry Pi's Linux driver runs the board this way);
 - the Pi as clock master, the codec PLL in sample-rate-matching mode following the Pi's word clock.
 
-The spike (task group 2) supports both; the change `hardware-tests` runs it on hardware, codec-master first, and records the working mode, the register sequence and the findings in `docs/dev/codec-zero.md`. The sound controller (task group 14) is built only after that change is complete. The sequence is derived from the DA7212 datasheet and cross-checked against Raspberry Pi's Codec Zero configuration.
+The spike (task group 2) supports both; the change `hardware-tests` runs it on hardware, codec-master first, and records the working mode, the register sequence and the findings in `docs/dev/codec-zero.md`. The sequence is derived from the DA7212 datasheet and cross-checked against Raspberry Pi's Codec Zero configuration.
+
+The sound controller (task group 14) was built **provisionally**, before `hardware-tests` ran, from the spike's sequence; `hardware-tests` task 6.4 compares it with the recorded results and corrects it. Implemented in `framework/audio/da7212_controller.h` as `CDA7212SoundController`, a Circle `CSoundController`:
+- **Data in `core/`.** The routing tables (`kInputPath`, `kOutputPath`), the DAI format, the headphone control value, the SR code and system clock per rate, the headphone gain (1 dB steps, -57 to +6 dB) and the PLL divider live in `core/include/pedal/da7212.h` and are host-tested against the register table in `docs/dev/codec-zero.md`. The controller only sequences them over I2C.
+- **Identification.** `Probe` wakes the codec, soft-resets it and compares the reset signature; any mismatch fails the codec step (the degraded path), so a device other than the DA7212 is never configured. A missing MCLK indication is only logged.
+- **Configuration** follows the spike's order: I/O level, bias and 40 ms VMID settle, sample rate, I2S 24-bit format, PLL divider, clocks, routing, headphone gain, charge pump, headphone amplifiers. Codec-master mode fails without PLL lock within 100 ms; pi-master mode enables sample-rate matching after the I2S stream runs and fails without SRM lock within 1 s. Register read-back differences in the routing are logged as findings, not failures, as in the spike.
+- **Mute and volume.** The output (the headphone amplifiers, which drive AUX OUT) stays muted from configuration until the audio start, and is muted again before a framework-requested reboot. The amplifiers' gain ramp is on, so mute and volume changes ramp instead of stepping. `SetControl` offers mute and volume on the output jack for both channels; the ramp rate register (`GAIN_RAMP_CTRL`) stays at its default.
+- **No probe.** `CPedalSoundDevice` (`framework/audio/sound_device.h`) derives from Circle's I2S device, passes no I2C master, so Circle probes nothing, and returns the DA7212 controller from `GetController()`.
 
 ### D8. Effect API
 
 ```cpp
 namespace pedal {
 
-struct AudioBlock {                       // 32-bit float, -1.0..1.0
-    const float* in[2];
-    float*       out[2];
-    std::size_t  frames;
+struct AudioBlock {                       // 32-bit float, -1.0..1.0 (core/include/pedal/audio_block.h)
+    std::array<std::span<const float>, 2> in;   // 0 = left, 1 = right
+    std::array<std::span<float>, 2>       out;  // starts silent
+    std::size_t frames;
 };
 
 struct DeviceId {                         // reported on the USB link (D11)

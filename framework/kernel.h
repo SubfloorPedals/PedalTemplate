@@ -23,25 +23,35 @@
 //      timer, the other cores.
 //   2. The startup sequence of pedal::RunStartup, beginning with the relay
 //      pin of the registered effect, driven low.
-//   3. The main loop: watchdog, settings writer, log writer, and later USB
-//      and the update session. It ends only for a reboot the framework
+//   3. The main loop: watchdog, settings writer, log writer, dropout
+//      reports, and later USB and the update session. It ends only for a reboot the framework
 //      requested, after pending settings and log text are on the card.
 //
 // Pins: the PL011 UART on GPIO 14/15 (115200 baud) carries a copy of the log;
-// every other pin belongs to the effect's kHardware.
+// the Codec Zero takes I2C1 on GPIO 2/3 and I2S on GPIO 18 to 21; every other
+// pin belongs to the effect's kHardware.
 
 #pragma once
 
 #include <SDCard/emmc.h>
 #include <circle/devicenameservice.h>
 #include <circle/exceptionhandler.h>
+#include <circle/i2cmaster.h>
 #include <circle/interrupt.h>
 #include <circle/koptions.h>
 #include <circle/logger.h>
 #include <circle/serial.h>
 #include <circle/timer.h>
+#include <pedal/audio_block.h>
 #include <pedal/startup.h>
 
+#include <chrono>
+#include <cstdint>
+#include <optional>
+
+#include "audio/audio_engine.h"
+#include "audio/da7212_controller.h"
+#include "audio/sound_device.h"
 #include "cores.h"
 #include "io/relay.h"
 #include "storage/boot_state_store.h"
@@ -78,6 +88,10 @@ public:
 private:
     bool InitializeCircle();
     bool StartStorage();
+    bool StartCodec();
+    bool StartAudioStream();
+    bool StartAudio();
+    void ReportDropouts(std::chrono::milliseconds now);
 
     // pedal::IStartupSteps
     pedal::StepResult RunStep(pedal::StartupStep step, pedal::Capabilities available) override;
@@ -104,8 +118,15 @@ private:
     CSettingsStore m_Settings;
     CLogWriter m_LogWriter;
     CBootStateStore m_BootState;  // for the update session and trial confirmation
+    CI2CMaster m_I2CMaster;       // I2C1, GPIO 2/3: the DA7212 (and later a display)
+    CDA7212SoundController m_Codec;
+    std::optional<CPedalSoundDevice> m_Sound;  // created at the audio-stream step
+    CAudioEngine m_AudioEngine;
+    pedal::IAudioProcessor* m_pProcessor = nullptr;  // the effect, from task group 15
 
     pedal::StartupReport m_Startup;
     bool m_AudioRunning = false;
     bool m_RebootRequested = false;
+    std::uint64_t m_ReportedDropouts = 0;
+    std::chrono::milliseconds m_LastDropoutReport{0};
 };

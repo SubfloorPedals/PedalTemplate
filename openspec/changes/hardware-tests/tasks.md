@@ -28,4 +28,5 @@
 - [ ] 6.1 Fill in the results table in `docs/dev/codec-zero.md` for both clock modes
 - [ ] 6.2 Write down the final register sequence with values and the chosen clock mode with its reason
 - [ ] 6.3 Write down the findings: deviations from the datasheet, observed defaults, anything the framework's sound controller must handle
-- [ ] 6.4 Run `make lint test` and `openspec validate hardware-tests`
+- [ ] 6.4 Compare the framework's provisional sound controller (audio path in `core/include/pedal/da7212.h`, `framework/audio/da7212_controller.cpp`, clock mode in `core/include/pedal/audio_config.h`) with the recorded sequence and clock mode, and correct it with its tests
+- [ ] 6.5 Run `make lint test` and `openspec validate hardware-tests`

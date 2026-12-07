@@ -153,13 +153,14 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 14. Framework: audio
 
-- [ ] 14.1 Implement `CDA7212SoundController` from the register sequence verified in the change `hardware-tests` (`docs/dev/codec-zero.md`): init, routing, volume
-- [ ] 14.2 Add mute and volume ramp control to the DA7212 controller
-- [ ] 14.3 Create the I2S sound device without controller auto-probe and attach the DA7212 controller
-- [ ] 14.4 Allocate read and write queues (depth 2 blocks) at 48 kHz, 64 frames
-- [ ] 14.5 Implement the core 1 audio loop: read block, convert to float, process, convert back, write block
-- [ ] 14.6 Count processed blocks and dropouts for the watchdog and for diagnostics
-- [ ] 14.7 Make sample rate and block size build-time settings
+- [x] 14.1 Implement `CDA7212SoundController` from the register sequence verified in the change `hardware-tests` (`docs/dev/codec-zero.md`): init, routing, volume
+  (Built provisionally from the spike's datasheet-derived sequence before `hardware-tests` ran; that change re-checks it in its task 6.4.)
+- [x] 14.2 Add mute and volume ramp control to the DA7212 controller
+- [x] 14.3 Create the I2S sound device without controller auto-probe and attach the DA7212 controller
+- [x] 14.4 Allocate read and write queues (depth 2 blocks) at 48 kHz, 64 frames
+- [x] 14.5 Implement the core 1 audio loop: read block, convert to float, process, convert back, write block
+- [x] 14.6 Count processed blocks and dropouts for the watchdog and for diagnostics
+- [x] 14.7 Make sample rate and block size build-time settings
 
 ## 15. Effect API and passthrough
 
