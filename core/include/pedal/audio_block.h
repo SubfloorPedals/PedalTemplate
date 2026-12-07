@@ -52,7 +52,7 @@ public:
     IAudioProcessor(IAudioProcessor&&) = delete;
     IAudioProcessor& operator=(IAudioProcessor&&) = delete;
 
-    virtual void Process(AudioBlock& block) noexcept = 0;
+    virtual void ProcessAudio(AudioBlock& block) noexcept = 0;
 
 protected:
     ~IAudioProcessor() = default;

@@ -18,18 +18,11 @@
  *  limitations under the License.
  */
 
-// Registers the passthrough effect as the effect of this build. Task group 15
-// replaces this with PEDAL_REGISTER_EFFECT(PassthroughEffect).
+// Registers the passthrough effect as the effect of this build. The
+// registration checks the pin assignment at compile time.
 
 #include <pedal/effect_registration.h>
 
 #include "passthrough_effect.h"
 
-static_assert(pedal::IsRelayGpio(PassthroughEffect::kHardware.relay),
-              "the relay must be on BCM GPIO 9..27");
-
-namespace pedal {
-
-constinit const EffectRegistration kRegisteredEffect{.hardware = &PassthroughEffect::kHardware};
-
-}  // namespace pedal
+PEDAL_REGISTER_EFFECT(PassthroughEffect);

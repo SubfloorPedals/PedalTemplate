@@ -51,7 +51,7 @@ constexpr std::int32_t kRightMarker = -2000;
 
 class Passthrough final : public pedal::IAudioProcessor {
 public:
-    void Process(AudioBlock& block) noexcept override {
+    void ProcessAudio(AudioBlock& block) noexcept override {
         ++calls;
         frames = block.frames;
         for (std::size_t channel = 0; channel < kAudioChannels; ++channel) {
@@ -65,13 +65,13 @@ public:
 // Writes nothing: the output must be silence.
 class Silent final : public pedal::IAudioProcessor {
 public:
-    void Process(AudioBlock& /*block*/) noexcept override {}
+    void ProcessAudio(AudioBlock& /*block*/) noexcept override {}
 };
 
 // Writes a constant per channel, to check the interleaving order.
 class Constant final : public pedal::IAudioProcessor {
 public:
-    void Process(AudioBlock& block) noexcept override {
+    void ProcessAudio(AudioBlock& block) noexcept override {
         std::ranges::fill(block.out.at(0), SampleToFloat(kLeftMarker));
         std::ranges::fill(block.out.at(1), SampleToFloat(kRightMarker));
     }

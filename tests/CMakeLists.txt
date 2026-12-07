@@ -63,16 +63,65 @@ endif()
 
 file(GLOB PEDAL_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 
+find_package(Threads REQUIRED)  # the triple buffer test runs a writer thread
+
 add_executable(pedal_tests ${PEDAL_TEST_SOURCES})
 target_link_libraries(pedal_tests PRIVATE pedal_core)
 target_include_directories(pedal_tests SYSTEM PRIVATE "${PEDAL_DOCTEST_DIR}")
-target_link_libraries(pedal_tests PRIVATE pedal_options)
+# Effects are tested through their headers: #include <passthrough/passthrough_effect.h>.
+target_include_directories(pedal_tests PRIVATE "${PEDAL_REPO_ROOT}/effects")
+target_link_libraries(pedal_tests PRIVATE pedal_options Threads::Threads)
 if(PEDAL_COVERAGE)
     target_link_options(pedal_tests PRIVATE --coverage)
 endif()
 
 enable_testing()
 add_test(NAME pedal_tests COMMAND pedal_tests)
+
+# --- negative compile tests -------------------------------------------------
+
+# PEDAL_REGISTER_EFFECT must fail the build for each broken rule (tasks 15.3,
+# 15.5, 15.7). Each case is a target outside `all`; its ctest test builds it
+# and passes when the output carries the expected message, so the cases run
+# again on every `make test`, against the current headers. The control case
+# must build.
+set(PEDAL_COMPILE_FAIL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail")
+
+function(pedal_compile_case name define expected)
+    set(target "compile_case_${name}")
+    set(sources "${PEDAL_COMPILE_FAIL_DIR}/register_effect.cpp")
+    if(name STREQUAL "two_units")
+        list(APPEND sources "${PEDAL_COMPILE_FAIL_DIR}/second_registration.cpp")
+    endif()
+    add_executable(${target} EXCLUDE_FROM_ALL ${sources})
+    target_link_libraries(${target} PRIVATE pedal_core pedal_options)
+    target_compile_options(${target} PRIVATE -fno-exceptions -fno-rtti)
+    if(PEDAL_COVERAGE)
+        target_link_options(${target} PRIVATE --coverage)  # pedal_core is instrumented
+    endif()
+    if(define)
+        target_compile_definitions(${target} PRIVATE ${define})
+    endif()
+    add_test(NAME compile_fail.${name}
+             COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${target})
+    if(expected)
+        set_tests_properties(compile_fail.${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expected}")
+    endif()
+endfunction()
+
+pedal_compile_case(control "" "")
+pedal_compile_case(no_registration PEDAL_CASE_NO_REGISTRATION
+    "undefined reference to .pedal::kRegisteredEffect|\"pedal::kRegisteredEffect\", referenced from")
+pedal_compile_case(two_registrations PEDAL_CASE_TWO_REGISTRATIONS
+    "redefinition of [^\n]*kRegisteredEffect")
+pedal_compile_case(two_units PEDAL_CASE_TWO_UNITS
+    "(duplicate symbol|multiple definition of) [^\n]*kRegisteredEffect")
+pedal_compile_case(missing_device_id PEDAL_CASE_MISSING_DEVICE_ID
+    "the effect must declare static constexpr pedal::DeviceId kDeviceId")
+pedal_compile_case(pin_used_twice PEDAL_CASE_PIN_USED_TWICE "a GPIO is used twice")
+pedal_compile_case(codec_zero_pin PEDAL_CASE_CODEC_ZERO_PIN "a GPIO the Codec Zero uses")
+pedal_compile_case(relay_range PEDAL_CASE_RELAY_RANGE "the relay must be on BCM GPIO 9 to 27")
+pedal_compile_case(spi0_overlap PEDAL_CASE_SPI0_OVERLAP "a GPIO of SPI0")
 
 # --- host tools -------------------------------------------------------------
 

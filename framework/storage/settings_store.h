@@ -24,9 +24,10 @@
 // core 0's main loop to the file that does not hold the newest valid
 // document.
 //
-// Clamping the controls and migrating the effect sections need the effect's
-// declarations; the effect API and the controls (task groups 15, 16) apply
-// them to Payload() after Load().
+// The effect-setup step migrates the effect sections and hands the live one
+// to the effect (pedal::HandOverEffectSettings) after Load(); clamping the
+// control values to their declarations follows with the controls (task
+// group 16).
 //
 // Core 0 only.
 

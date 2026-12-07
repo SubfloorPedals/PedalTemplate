@@ -63,7 +63,7 @@ void AudioBlockBuffers::Process(const CodecBlock& in, CodecBlock& out,
     AudioBlock block{.in = {std::span<const float>{m_In.at(0)}, std::span<const float>{m_In.at(1)}},
                      .out = {std::span<float>{m_Out.at(0)}, std::span<float>{m_Out.at(1)}},
                      .frames = kBlockFrames};
-    processor.Process(block);
+    processor.ProcessAudio(block);
 
     for (std::size_t frame = 0; frame < kBlockFrames; ++frame) {
         for (std::size_t channel = 0; channel < kAudioChannels; ++channel) {

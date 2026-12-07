@@ -42,7 +42,8 @@
 #include <circle/logger.h>
 #include <circle/serial.h>
 #include <circle/timer.h>
-#include <pedal/audio_block.h>
+#include <pedal/control_values.h>
+#include <pedal/effect.h>
 #include <pedal/startup.h>
 
 #include <chrono>
@@ -88,6 +89,8 @@ public:
 private:
     bool InitializeCircle();
     bool StartStorage();
+    void SetUpEffect();
+    bool InitEffect();
     bool StartCodec();
     bool StartAudioStream();
     bool StartAudio();
@@ -122,7 +125,8 @@ private:
     CDA7212SoundController m_Codec;
     std::optional<CPedalSoundDevice> m_Sound;  // created at the audio-stream step
     CAudioEngine m_AudioEngine;
-    pedal::IAudioProcessor* m_pProcessor = nullptr;  // the effect, from task group 15
+    pedal::EffectBase* m_pEffect = nullptr;  // constructed at the effect-setup step
+    pedal::ControlValues m_ControlValues;    // written by the controls, read by the effect
 
     pedal::StartupReport m_Startup;
     bool m_AudioRunning = false;

@@ -22,9 +22,12 @@
 
 #include <circle/memory.h>
 #include <circle/synchronize.h>
+#include <pedal/device_id.h>
 #include <pedal/effect_registration.h>
+#include <pedal/effect_settings.h>
 
 #include <chrono>
+#include <utility>
 
 using pedal::Capabilities;
 using pedal::Capability;
@@ -140,6 +143,59 @@ bool CKernel::StartStorage() {
     return true;
 }
 
+void CKernel::SetUpEffect() {
+    const pedal::EffectRegistration& registration = pedal::kRegisteredEffect;
+    m_pEffect = &registration.create();
+    m_Logger.Write(kFrom, LogNotice, "effect: device ID %s, settings schema %u",
+                   pedal::FormatDeviceId(registration.deviceId).CStr(),
+                   m_pEffect->SettingsSchema());
+    // Until the controls run (task group 16), every control at its default.
+    m_ControlValues.Reset(registration.hardware->controls);
+
+    // The stored settings, migrated where older, before Init (design D8).
+    pedal::SettingsPayload payload = m_Settings.Payload();
+    const pedal::EffectSettingsReport report = pedal::HandOverEffectSettings(*m_pEffect, payload);
+    for (const pedal::MigrationOutcome& outcome : report.migrations) {
+        const char* section = outcome.presetId ? "preset" : "live";
+        const unsigned id = outcome.presetId.value_or(0);
+        if (outcome.migrated) {
+            m_Logger.Write(kFrom, LogNotice, "effect settings (%s %u): migrated from schema %u",
+                           section, id, outcome.fromSchema);
+        } else {
+            m_Logger.Write(kFrom, LogWarning,
+                           "effect settings (%s %u): schema %u not migrated, loading what fits",
+                           section, id, outcome.fromSchema);
+        }
+    }
+    if (report.NewerSchema(m_pEffect->SettingsSchema())) {
+        m_Logger.Write(kFrom, LogWarning,
+                       "effect settings: written with the newer schema %u, loading what fits",
+                       *report.storedSchema);
+    }
+    if (report.liveError) {
+        m_Logger.Write(kFrom, LogError, "effect settings: %s, using the defaults",
+                       pedal::SettingsCodecErrorName(*report.liveError));
+    }
+    // Migrated sections are saved by the settings writer.
+    if (report.PayloadChanged()) {
+        m_Settings.Change() = std::move(payload);
+    }
+}
+
+bool CKernel::InitEffect() {
+    if (m_pEffect == nullptr) {
+        return false;
+    }
+    const pedal::EffectContext context{.sampleRateHz = pedal::kSampleRateHz,
+                                       .blockFrames = pedal::kBlockFrames,
+                                       .controls = &m_ControlValues};
+    if (!m_pEffect->Start(context)) {
+        m_Logger.Write(kFrom, LogError, "effect: Init failed");
+        return false;
+    }
+    return true;
+}
+
 bool CKernel::StartCodec() {
     if (!m_I2CMaster.Initialize()) {
         m_Logger.Write(kFrom, LogError, "I2C %u not available", kCodecI2cBus);
@@ -169,11 +225,11 @@ bool CKernel::StartAudioStream() {
 bool CKernel::StartAudio() {
     // The rules skip this step without the stream and the effect; the checks
     // keep it safe on its own.
-    if (!m_Sound.has_value() || m_pProcessor == nullptr) {
+    if (!m_Sound.has_value() || m_pEffect == nullptr) {
         m_Logger.Write(kFrom, LogError, "no audio stream or no effect to process audio");
         return false;
     }
-    m_AudioEngine.Prepare(*m_Sound, *m_pProcessor);
+    m_AudioEngine.Prepare(*m_Sound, *m_pEffect);
     m_Cores.StartAudio(m_AudioEngine);
     // The output was muted since the codec was configured; the unmute ramps.
     return m_Codec.SetMute(false);
@@ -213,15 +269,18 @@ StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
         case StartupStep::SettingsLoad:
             m_Settings.Load(available.Has(Capability::Storage));
             return StepResult::Done;
+        case StartupStep::EffectSetup:
+            SetUpEffect();
+            return StepResult::Done;
+        case StartupStep::EffectInit:
+            return InitEffect() ? StepResult::Done : StepResult::Failed;
         case StartupStep::Codec:
             return StartCodec() ? StepResult::Done : StepResult::Failed;
         case StartupStep::AudioStream:
             return StartAudioStream() ? StepResult::Done : StepResult::Failed;
         case StartupStep::AudioStart:
             return StartAudio() ? StepResult::Done : StepResult::Failed;
-        case StartupStep::EffectSetup:    // task group 15
         case StartupStep::Controls:       // task groups 16, 17
-        case StartupStep::EffectInit:     // task group 15
         case StartupStep::UsbLink:        // task group 18
         case StartupStep::BypassRestore:  // task group 17
             return NotImplemented(step);

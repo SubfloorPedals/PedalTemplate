@@ -110,4 +110,11 @@ app.bin: $(TARGET).img
 	fi
 	@cp $< $@
 
+# Circle writes the .d files with -M -MG but without -MP: a header that was
+# moved or deleted would stop the next build (make 3.81 fails without a
+# message). An empty rule for headers does what -MP would; the compiler still
+# reports a header that is really missing.
+%.h: ;
+%.hpp: ;
+
 -include $(DEPS)

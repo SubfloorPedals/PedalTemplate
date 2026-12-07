@@ -111,7 +111,9 @@ CXX_SOURCES  := $(shell find $(SOURCE_DIRS) -type f \( -name '*.c' -o -name '*.c
                   ! -path '*/bootloader/fatfs/ff.[ch]' ! -path '*/bootloader/fatfs/diskio.h')
 # clang-tidy needs compile commands; for now only the host build provides them.
 # Headers are checked through the files that include them (.clang-tidy).
-TIDY_SOURCES := $(filter $(REPO_ROOT)/core/% $(REPO_ROOT)/tests/% $(REPO_ROOT)/tools/%,$(filter %.c %.cpp,$(CXX_SOURCES)))
+# The negative compile tests are meant not to compile.
+TIDY_SOURCES := $(filter-out $(REPO_ROOT)/tests/compile_fail/%, \
+                  $(filter $(REPO_ROOT)/core/% $(REPO_ROOT)/tests/% $(REPO_ROOT)/tools/%,$(filter %.c %.cpp,$(CXX_SOURCES))))
 
 .PHONY: all help toolchain stdlib-tools circle-stdlib circle-stdlib-boot bootloader app image \
         image-tool spike test coverage lint format clean distclean

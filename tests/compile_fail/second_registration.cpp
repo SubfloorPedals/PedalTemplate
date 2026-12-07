@@ -1,8 +1,8 @@
 /*
- *  settings_json.h
+ *  second_registration.cpp
  *  PedalTemplate
  *
- *  Created by Thomas Bonk on 2026-12-06
+ *  Created by Thomas Bonk on 2026-12-07
  *  Copyright 2026 Thomas Bonk <thomas@meandmymac.de>
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
@@ -18,17 +18,8 @@
  *  limitations under the License.
  */
 
-// Glaze options shared by the settings sources (private to core/src).
+// A second source that registers an effect (PEDAL_CASE_TWO_UNITS): the link
+// must fail.
 
-#pragma once
-
-#include <glaze/core/opts.hpp>
-
-namespace pedal {
-
-// Tolerant parsing (settings-storage spec): unknown keys are ignored, missing
-// keys keep their defaults (Glaze's default). The input is a string_view that
-// need not be followed by a terminator, so Glaze must check the end itself.
-inline constexpr glz::opts kTolerantRead{.null_terminated = false, .error_on_unknown_keys = false};
-
-}  // namespace pedal
+#define PEDAL_SECOND_UNIT
+#include "register_effect.cpp"  // NOLINT(bugprone-suspicious-include)

@@ -164,20 +164,20 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 15. Effect API and passthrough
 
-- [ ] 15.1 Define `AudioBlock`, `Hardware`, `Control`, `Mcp3008Bus`, `DisplayConfig`, `ControlValues`, `EffectContext` and a `Canvas` forward declaration
-- [ ] 15.2 Define `EffectBase` and the `Effect<TSettings>` template with the hooks from design D8
-- [ ] 15.3 Implement `PEDAL_REGISTER_EFFECT` so zero or two registrations fail the build
-- [ ] 15.4 Write the Codec Zero reserved-pin table as a `constexpr` list (from task 2.1)
-- [ ] 15.5 Require `kDeviceId` on every registered effect so a missing declaration fails the build, and add it to the negative compile tests
-- [ ] 15.6 Implement the `consteval` hardware validator (duplicates, Codec Zero pins, relay in 9–27, SPI0 overlap) and call it from `PEDAL_REGISTER_EFFECT`
-- [ ] 15.7 Add negative compile tests (`try_compile`) proving each validator rule fails the build
-- [ ] 15.8 Implement the type-erased `SettingsCodec` built from Glaze for `TSettings`
-- [ ] 15.9 Implement the schema check and `Migrate` call on load
-- [ ] 15.10 Implement the triple buffer for live settings and the block-boundary `OnSettings` call
-- [ ] 15.11 Write host tests for the triple buffer handoff (no torn reads, no reuse while in use)
-- [ ] 15.12 Implement `PassthroughEffect` with a `level` setting (default 1.0) and the default `kHardware` from task 2.7 and `kDeviceId` vendor `0x00000000`, device type `0x00000001`
-- [ ] 15.13 Write a host test that passthrough output equals input at default level
-- [ ] 15.14 Hand stored settings to the effect before `Init` in the startup sequence
+- [x] 15.1 Define `AudioBlock`, `Hardware`, `Control`, `Mcp3008Bus`, `DisplayConfig`, `ControlValues`, `EffectContext` and a `Canvas` forward declaration
+- [x] 15.2 Define `EffectBase` and the `Effect<TSettings>` template with the hooks from design D8
+- [x] 15.3 Implement `PEDAL_REGISTER_EFFECT` so zero or two registrations fail the build
+- [x] 15.4 Write the Codec Zero reserved-pin table as a `constexpr` list (from task 2.1)
+- [x] 15.5 Require `kDeviceId` on every registered effect so a missing declaration fails the build, and add it to the negative compile tests
+- [x] 15.6 Implement the `consteval` hardware validator (duplicates, Codec Zero pins, relay in 9–27, SPI0 overlap) and call it from `PEDAL_REGISTER_EFFECT`
+- [x] 15.7 Add negative compile tests (`try_compile`) proving each validator rule fails the build (built as ctest cases instead of configure-time `try_compile`, so they rerun on every `make test`; design D8)
+- [x] 15.8 Implement the type-erased `SettingsCodec` built from Glaze for `TSettings`
+- [x] 15.9 Implement the schema check and `Migrate` call on load
+- [x] 15.10 Implement the triple buffer for live settings and the block-boundary `OnSettings` call
+- [x] 15.11 Write host tests for the triple buffer handoff (no torn reads, no reuse while in use)
+- [x] 15.12 Implement `PassthroughEffect` with a `level` setting (default 1.0) and the default `kHardware` from task 2.7 and `kDeviceId` vendor `0x00000000`, device type `0x00000001`
+- [x] 15.13 Write a host test that passthrough output equals input at default level
+- [x] 15.14 Hand stored settings to the effect before `Init` in the startup sequence
 
 ## 16. Controls
 

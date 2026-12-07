@@ -18,21 +18,55 @@
  *  limitations under the License.
  */
 
-// The template's default effect. So far only its pin assignment, which the
-// startup skeleton needs; the effect API (task group 15) adds the processing,
-// the settings and the device id.
+// The template's default effect (effect-api spec "Passthrough default
+// effect"): copies the input to the output, scaled by the `level` setting,
+// which defaults to unity gain. At unity every output sample equals its
+// input sample, so the audio path stays bit-transparent.
+//
+// Copy this directory to start a new effect: rename the classes, pick a
+// device ID, adapt the pins, and change the settings and Process.
 
 #pragma once
 
+#include <pedal/audio_block.h>
+#include <pedal/control_values.h>
+#include <pedal/device_id.h>
+#include <pedal/effect.h>
 #include <pedal/hardware.h>
 
-class PassthroughEffect {
+#include <algorithm>
+#include <cstddef>
+
+struct PassthroughSettings {
+    static constexpr unsigned schema = 1;  // raise it when the members change
+
+    float level = 1.0F;  // output gain, linear; 1.0 = unity
+};
+
+class PassthroughEffect final : public pedal::Effect<PassthroughSettings> {
 public:
     // Default pins (docs/dev/codec-zero.md, task 2.7): all free on the Codec
-    // Zero, UART (14/15) and SPI0 (7..11) left alone. Copy and adapt.
+    // Zero, the UART (14/15) left alone. The MCP3008 on SPI0 CE0 reserves
+    // GPIO 7 to 11 for the bus; drop .adc if the pedal has no potentiometers.
     static constexpr pedal::Hardware kHardware{
         .relay = pedal::Gpio{.number = 17},      // pull-down at reset: bypass while booting
         .footswitch = pedal::Gpio{.number = 5},  // to ground, pull-up at reset
         .statusLed = pedal::Gpio{.number = 22},  // pull-down at reset: off while booting
+        .controls = {},
+        .adc = pedal::Mcp3008Bus{.chipSelect = pedal::kSpi0Ce0,
+                                 .clockHz = pedal::kMcp3008DefaultClockHz},
+        .display = {},
     };
+
+    // Vendor 0: a development build (effect-api spec "Device identity").
+    static constexpr pedal::DeviceId kDeviceId{.vendor = 0x00000000, .deviceType = 0x00000001};
+
+    void Process(pedal::AudioBlock& block,
+                 const pedal::ControlValues& /*controls*/) noexcept override {
+        const float level = LiveSettings().level;
+        for (std::size_t channel = 0; channel < block.in.size(); ++channel) {
+            std::ranges::transform(block.in.at(channel), block.out.at(channel).begin(),
+                                   [level](float sample) { return sample * level; });
+        }
+    }
 };

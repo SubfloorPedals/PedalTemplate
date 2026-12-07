@@ -20,7 +20,7 @@
 
 #include <pedal/settings.h>
 
-#include "settings_json.h"
+#include <pedal/json_options.h>
 
 #include <glaze/json/read.hpp>
 #include <glaze/json/write.hpp>
