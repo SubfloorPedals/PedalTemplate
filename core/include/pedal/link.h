@@ -42,6 +42,7 @@
 #include <pedal/frame.h>
 #include <pedal/hardware.h>
 #include <pedal/json_error.h>
+#include <pedal/presets.h>
 #include <pedal/settings.h>
 
 #include <array>
@@ -65,12 +66,12 @@ enum class MessageType : std::uint8_t {
     SettingsGet = 0x20,
     SettingsPut = 0x21,
     ControlsDescribe = 0x30,
-    // Reserved for task group 19 (presets) and 20 (update); "unsupported" until then.
     PresetsList = 0x40,
     PresetsGet = 0x41,
     PresetsSave = 0x42,
     PresetsSelect = 0x43,
     PresetsDelete = 0x44,
+    // Reserved for task group 20 (update); "unsupported" until then.
     UpdateBegin = 0x50,
     UpdateChunk = 0x51,
     UpdateFinish = 0x52,
@@ -90,6 +91,7 @@ enum class LinkErrorCode : std::uint8_t {
     Invalid,      // well-formed request with values the pedal rejects (with a location)
     TooLarge,     // frame or response beyond kMaxPayloadSize
     Failed,       // the pedal could not carry it out (storage, ...)
+    NotFound,     // the request names something that does not exist (a preset id)
 };
 
 [[nodiscard]] std::string_view LinkErrorName(LinkErrorCode code) noexcept;
@@ -99,6 +101,9 @@ struct LinkError {
     std::string message;
     std::optional<JsonError> location;
 };
+
+// not_found, invalid (name, count), too_large (document) or failed.
+[[nodiscard]] LinkError PresetLinkError(PresetError error);
 
 // --- Request data --------------------------------------------------------------
 
@@ -154,6 +159,12 @@ public:
                                                                     std::span<char> buffer) = 0;
     // After the response went out: save the settings, reboot.
     virtual void RequestReboot() = 0;
+    // presets.save with a validated preset: adds or replaces it, schedules the save.
+    [[nodiscard]] virtual std::expected<void, LinkError> SavePreset(Preset preset) = 0;
+    // presets.select: the preset goes live (effect from the next block, controls
+    // with the pickup rule), schedules the save.
+    [[nodiscard]] virtual std::expected<void, LinkError> SelectPreset(std::uint32_t id) = 0;
+    [[nodiscard]] virtual std::expected<void, LinkError> DeletePreset(std::uint32_t id) = 0;
 
 protected:
     ~ILinkHost() = default;
@@ -178,6 +189,13 @@ struct LinkReply {
 [[nodiscard]] std::expected<SettingsPut, LinkError> ParseSettingsPut(std::string_view json,
                                                                      const EffectBase& effect,
                                                                      const ControlList& controls);
+
+// Validates a presets.save body: {"id": n, "name": "...", "settings":
+// {"framework": {"controls": {...}}, "effect": {...}}}. Without "settings"
+// the preset takes the live state. Locations of the settings point into the
+// "settings" object; framework keys other than controls are ignored.
+[[nodiscard]] std::expected<Preset, LinkError> ParsePresetSave(std::string_view json,
+                                                               ILinkHost& host);
 
 // --- Dispatcher ----------------------------------------------------------------
 

@@ -92,6 +92,27 @@ struct LogChunk {
     std::string_view data;
 };
 
+struct PresetEntry {
+    std::uint32_t id = 0;
+    std::string_view name;
+    bool active = false;
+    bool modified = false;
+};
+
+struct PresetsList {
+    std::vector<PresetEntry> presets;
+};
+
+struct PresetRequest {
+    std::optional<std::uint32_t> id;
+};
+
+struct PresetSave {
+    std::optional<std::uint32_t> id;
+    std::string name;
+    std::optional<glz::raw_json> settings;  // missing: the live state
+};
+
 }  // namespace pedal::link_json
 
 namespace pedal {
@@ -204,13 +225,24 @@ template <typename T>
     return WriteJson(reply);
 }
 
-[[nodiscard]] std::expected<std::string, LinkError> LogGet(std::string_view json, ILinkHost& host) {
-    link_json::LogRequest request;
-    if (const glz::error_ctx error = glz::read<kTolerantRead>(request, json)) {
+template <typename T>
+[[nodiscard]] std::expected<T, LinkError> ReadRequest(std::string_view json,
+                                                      std::string_view request) {
+    T value{};
+    if (const glz::error_ctx error = glz::read<kTolerantRead>(value, json)) {
         return std::unexpected{LinkError{.code = LinkErrorCode::Malformed,
-                                         .message = "log.get: not readable",
+                                         .message = std::string{request} + ": not readable",
                                          .location = MakeJsonError(error, json, kRequestSection)}};
     }
+    return value;
+}
+
+[[nodiscard]] std::expected<std::string, LinkError> LogGet(std::string_view json, ILinkHost& host) {
+    auto parsed = ReadRequest<link_json::LogRequest>(json, "log.get");
+    if (!parsed) {
+        return std::unexpected{std::move(parsed.error())};
+    }
+    const link_json::LogRequest& request = *parsed;
     LogFile file = LogFile::Current;
     if (request.file == kPreviousLog) {
         file = LogFile::Previous;
@@ -229,6 +261,77 @@ template <typename T>
         .offset = request.offset,
         .size = read->fileSize,
         .data = std::string_view{buffer.data(), std::min(read->length, buffer.size())}});
+}
+
+[[nodiscard]] LinkError MissingId(std::string_view request) {
+    return LinkError{.code = LinkErrorCode::Invalid,
+                     .message = std::string{request} + R"(: "id" is missing)",
+                     .location = {}};
+}
+
+[[nodiscard]] std::expected<std::uint32_t, LinkError> ReadPresetId(std::string_view json,
+                                                                   std::string_view request) {
+    auto parsed = ReadRequest<link_json::PresetRequest>(json, request);
+    if (!parsed) {
+        return std::unexpected{std::move(parsed.error())};
+    }
+    if (!parsed->id) {
+        return std::unexpected{MissingId(request)};
+    }
+    return *parsed->id;
+}
+
+[[nodiscard]] std::expected<std::string, LinkError> PresetsListJson(
+    const SettingsPayload& payload) {
+    link_json::PresetsList reply;
+    for (const PresetSummary& summary : ListPresets(payload)) {
+        reply.presets.push_back(link_json::PresetEntry{.id = summary.id,
+                                                       .name = summary.name,
+                                                       .active = summary.active,
+                                                       .modified = summary.modified});
+    }
+    return WriteJson(reply);
+}
+
+[[nodiscard]] std::expected<std::string, LinkError> PresetGet(std::string_view json,
+                                                              ILinkHost& host) {
+    const std::expected<std::uint32_t, LinkError> id = ReadPresetId(json, "presets.get");
+    if (!id) {
+        return std::unexpected{id.error()};
+    }
+    const Preset* preset = FindPreset(host.LiveSettings(), *id);
+    if (preset == nullptr) {
+        return std::unexpected{PresetLinkError(PresetError::NotFound)};
+    }
+    return WriteJson(*preset);
+}
+
+[[nodiscard]] std::expected<std::string, LinkError> Acknowledge(
+    std::expected<void, LinkError> result) {
+    if (!result) {
+        return std::unexpected{std::move(result.error())};
+    }
+    return std::string{kEmptyObject};
+}
+
+template <typename TAction>
+[[nodiscard]] std::expected<std::string, LinkError> PresetAction(std::string_view json,
+                                                                 std::string_view request,
+                                                                 TAction action) {
+    const std::expected<std::uint32_t, LinkError> id = ReadPresetId(json, request);
+    if (!id) {
+        return std::unexpected{id.error()};
+    }
+    return Acknowledge(action(*id));
+}
+
+[[nodiscard]] std::expected<std::string, LinkError> PresetSaveRequest(std::string_view json,
+                                                                      ILinkHost& host) {
+    std::expected<Preset, LinkError> preset = ParsePresetSave(json, host);
+    if (!preset) {
+        return std::unexpected{std::move(preset.error())};
+    }
+    return Acknowledge(host.SavePreset(std::move(*preset)));
 }
 
 [[nodiscard]] std::expected<std::string, LinkError> SettingsPutRequest(std::string_view json,
@@ -264,13 +367,20 @@ template <typename T>
         case MessageType::Reboot:
             host.RequestReboot();
             return std::string{kEmptyObject};
+        case MessageType::PresetsList:
+            return PresetsListJson(host.LiveSettings());
+        case MessageType::PresetsGet:
+            return PresetGet(body, host);
+        case MessageType::PresetsSave:
+            return PresetSaveRequest(body, host);
+        case MessageType::PresetsSelect:
+            return PresetAction(body, "presets.select",
+                                [&host](std::uint32_t id) { return host.SelectPreset(id); });
+        case MessageType::PresetsDelete:
+            return PresetAction(body, "presets.delete",
+                                [&host](std::uint32_t id) { return host.DeletePreset(id); });
         case MessageType::None:
         case MessageType::Hello:
-        case MessageType::PresetsList:
-        case MessageType::PresetsGet:
-        case MessageType::PresetsSave:
-        case MessageType::PresetsSelect:
-        case MessageType::PresetsDelete:
         case MessageType::UpdateBegin:
         case MessageType::UpdateChunk:
         case MessageType::UpdateFinish:
@@ -304,8 +414,29 @@ std::string_view LinkErrorName(LinkErrorCode code) noexcept {
             return "too_large";
         case LinkErrorCode::Failed:
             return "failed";
+        case LinkErrorCode::NotFound:
+            return "not_found";
     }
     return "failed";
+}
+
+LinkError PresetLinkError(PresetError error) {
+    LinkErrorCode code = LinkErrorCode::Failed;
+    switch (error) {
+        case PresetError::NotFound:
+            code = LinkErrorCode::NotFound;
+            break;
+        case PresetError::BadName:
+        case PresetError::TooManyPresets:
+            code = LinkErrorCode::Invalid;
+            break;
+        case PresetError::DocumentTooLarge:
+            code = LinkErrorCode::TooLarge;
+            break;
+        case PresetError::Serialization:
+            break;
+    }
+    return LinkError{.code = code, .message = PresetErrorName(error), .location = {}};
 }
 
 std::string HelloJson(DeviceId id) {
@@ -356,6 +487,34 @@ std::expected<SettingsPut, LinkError> ParseSettingsPut(std::string_view json,
     put.values = PrepareStoredControls(controls, put.controls).values;
     put.effect = std::move(*normalized);
     return put;
+}
+
+std::expected<Preset, LinkError> ParsePresetSave(std::string_view json, ILinkHost& host) {
+    constexpr std::string_view kRequest = "presets.save";
+    auto request = ReadRequest<link_json::PresetSave>(json, kRequest);
+    if (!request) {
+        return std::unexpected{std::move(request.error())};
+    }
+    if (!request->id) {
+        return std::unexpected{MissingId(kRequest)};
+    }
+    if (!request->settings) {
+        return PresetFromLiveState(host.LiveSettings(), *request->id, std::move(request->name));
+    }
+    const EffectBase* effect = host.Effect();
+    if (effect == nullptr) {
+        return std::unexpected{LinkError{
+            .code = LinkErrorCode::Failed, .message = "no effect to validate", .location = {}}};
+    }
+    std::expected<SettingsPut, LinkError> settings =
+        ParseSettingsPut(request->settings->str, *effect, host.Controls());
+    if (!settings) {
+        return std::unexpected{std::move(settings.error())};
+    }
+    return Preset{.id = *request->id,
+                  .name = std::move(request->name),
+                  .controls = std::move(settings->controls),
+                  .effect = glz::raw_json{std::move(settings->effect)}};
 }
 
 LinkReply DispatchFrame(const FrameResult& frame, ILinkHost& host) {

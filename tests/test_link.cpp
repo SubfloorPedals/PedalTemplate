@@ -92,6 +92,24 @@ struct LogReply {
     std::string data;
 };
 
+struct PresetEntryReply {
+    std::uint32_t id = 0;
+    std::string name;
+    bool active = false;
+    bool modified = false;
+};
+
+struct PresetsListReply {
+    std::vector<PresetEntryReply> presets;
+};
+
+struct PresetReply {
+    std::uint32_t id = 0;
+    std::string name;
+    pedal::ControlValueMap controls;
+    glz::raw_json effect;
+};
+
 }  // namespace link_test
 
 namespace {
@@ -166,6 +184,31 @@ public:
 
     void RequestReboot() override { ++reboots; }
 
+    // As the kernel does it, without the effect and the controls.
+    std::expected<void, LinkError> SavePreset(pedal::Preset preset) override {
+        if (auto stored = pedal::StorePreset(payload, std::move(preset), limits); !stored) {
+            return std::unexpected{pedal::PresetLinkError(stored.error())};
+        }
+        return {};
+    }
+
+    std::expected<void, LinkError> SelectPreset(std::uint32_t id) override {
+        auto selection = pedal::PreparePresetSelection(payload, id, LinkEffect::kHardware.controls);
+        if (!selection) {
+            return std::unexpected{pedal::PresetLinkError(selection.error())};
+        }
+        pedal::CommitPresetSelection(payload, *selection);
+        selected = std::move(*selection);
+        return {};
+    }
+
+    std::expected<void, LinkError> DeletePreset(std::uint32_t id) override {
+        if (auto deleted = pedal::DeletePreset(payload, id); !deleted) {
+            return std::unexpected{pedal::PresetLinkError(deleted.error())};
+        }
+        return {};
+    }
+
     pedal::DeviceInfo info{.deviceId = pedal::DeviceId{.vendor = 0x1234, .deviceType = 2},
                            .effectName = "test",
                            .effectVersion = "2.1.0",
@@ -181,6 +224,8 @@ public:
     std::string previousLog;
     std::optional<pedal::LogFile> lastLogFile;
     int reboots = 0;
+    pedal::SettingsLimits limits;
+    std::optional<pedal::PresetSelection> selected;
 };
 
 LinkReply Send(FakeHost& host, std::uint8_t type, std::string_view body,
@@ -248,7 +293,7 @@ TEST_CASE("info reports device, framework, effect and slot") {
 TEST_CASE("unknown and reserved request types are unsupported") {
     FakeHost host;
     for (const std::uint8_t type :
-         {kUnknownType, static_cast<std::uint8_t>(MessageType::PresetsList),
+         {kUnknownType, static_cast<std::uint8_t>(MessageType::UpdateStatus),
           static_cast<std::uint8_t>(MessageType::UpdateBegin),
           static_cast<std::uint8_t>(MessageType::Hello)}) {
         const LinkReply reply = Send(host, type, "{}");
@@ -306,6 +351,7 @@ TEST_CASE("error names") {
     CHECK(pedal::LinkErrorName(LinkErrorCode::Invalid) == "invalid");
     CHECK(pedal::LinkErrorName(LinkErrorCode::TooLarge) == "too_large");
     CHECK(pedal::LinkErrorName(LinkErrorCode::Failed) == "failed");
+    CHECK(pedal::LinkErrorName(LinkErrorCode::NotFound) == "not_found");
     CHECK(pedal::ErrorJson(
               LinkError{.code = LinkErrorCode::Failed, .message = "x", .location = {}}) ==
           R"({"error":"failed","message":"x"})");
@@ -576,4 +622,170 @@ TEST_CASE("JSON error locations count lines and columns") {
     glz::error_ctx beyond = error;
     beyond.count = text.size() + kExtra;
     CHECK(pedal::MakeJsonError(beyond, text).offset == text.size());
+}
+
+namespace {
+
+constexpr std::uint32_t kSongA = 7;
+constexpr std::uint32_t kSongB = 9;
+constexpr std::uint32_t kSongC = 12;
+constexpr std::size_t kTinyDocument = 64;
+constexpr float kSongADepth = 30.0F;
+
+pedal::Preset MakePreset(std::uint32_t id, std::string name, float depth, std::string effect) {
+    pedal::Preset preset;
+    preset.id = id;
+    preset.name = std::move(name);
+    preset.controls = {{"depth", depth}};
+    preset.effect = glz::raw_json{std::move(effect)};
+    return preset;
+}
+
+struct PresetFixture {
+    LinkEffect effect;
+    FakeHost host;
+
+    PresetFixture() {
+        host.effect = &effect;
+        host.payload.presets.push_back(
+            MakePreset(kSongA, "Song A", kSongADepth, R"({"schema":3,"gain":0.25,"mode":1})"));
+        host.payload.presets.push_back(
+            MakePreset(kSongB, "Song B", kDepthNow, R"({"schema":3,"gain":2,"mode":0})"));
+    }
+
+    link_test::ErrorReply Error(MessageType type, std::string_view body) {
+        const LinkReply reply = Send(host, type, body);
+        REQUIRE(IsError(reply));
+        return Parse<link_test::ErrorReply>(reply.payload);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("presets.list reports id, name, active and modified") {
+    PresetFixture f;
+    auto list = Parse<link_test::PresetsListReply>(Send(f.host, MessageType::PresetsList).payload);
+    REQUIRE(list.presets.size() == 2);
+    CHECK(list.presets.at(0).id == kSongA);
+    CHECK(list.presets.at(0).name == "Song A");
+    CHECK_FALSE(list.presets.at(0).active);
+
+    f.host.payload.framework.activePreset = kSongB;
+    f.host.payload.framework.modified = true;
+    list = Parse<link_test::PresetsListReply>(Send(f.host, MessageType::PresetsList).payload);
+    CHECK_FALSE(list.presets.at(0).modified);  // only the active preset is modified
+    CHECK(list.presets.at(1).active);
+    CHECK(list.presets.at(1).modified);
+
+    f.host.payload.presets.clear();
+    CHECK(Send(f.host, MessageType::PresetsList).payload == R"({"presets":[]})");
+}
+
+TEST_CASE("presets.get returns one preset") {
+    PresetFixture f;
+    const LinkReply reply = Send(f.host, MessageType::PresetsGet, R"({"id":7})");
+    REQUIRE(IsSuccess(reply, MessageType::PresetsGet));
+    const auto preset = Parse<link_test::PresetReply>(reply.payload);
+    CHECK(preset.id == kSongA);
+    CHECK(preset.name == "Song A");
+    CHECK(preset.controls.at("depth") == kSongADepth);
+    CHECK(preset.effect.str == R"({"schema":3,"gain":0.25,"mode":1})");
+
+    CHECK(f.Error(MessageType::PresetsGet, R"({"id":99})").error == "not_found");
+    CHECK(f.Error(MessageType::PresetsGet, "{}").error == "invalid");
+    const auto unreadable = f.Error(MessageType::PresetsGet, "[");
+    CHECK(unreadable.error == "malformed");
+    REQUIRE(unreadable.location.has_value());
+    CHECK(unreadable.location->section == "request");
+}
+
+TEST_CASE("presets.save stores a validated payload or the live state") {
+    PresetFixture f;
+
+    SUBCASE("from a payload: normalized, clamped, added") {
+        const LinkReply reply =
+            Send(f.host, MessageType::PresetsSave,
+                 R"({"id":12,"name":"Song C","settings":{"framework":{"controls":{"depth":300},)"
+                 R"("bypass":{"powerOn":"engaged"}},"effect":{"gain":0.5}}})");
+        REQUIRE(IsSuccess(reply, MessageType::PresetsSave));
+        CHECK(reply.payload == "{}");
+        const pedal::Preset* stored = pedal::FindPreset(f.host.payload, kSongC);
+        REQUIRE(stored != nullptr);
+        CHECK(stored->name == "Song C");
+        CHECK(stored->controls.at("depth") == kDepthMax);
+        CHECK(stored->controls.at("boost") == 0.0F);  // default added
+        CHECK(stored->effect.str.find(R"("schema":3)") != std::string::npos);
+        CHECK(stored->effect.str.find(R"("gain":0.5)") != std::string::npos);
+        // Not part of a preset: the live bypass mode stays.
+        CHECK(f.host.payload.framework.bypass.powerOn == pedal::BypassPowerOn::Last);
+    }
+
+    SUBCASE("from the live state, replacing a preset") {
+        f.host.payload.framework.controls = {{"depth", kDepthDefault}};
+        f.host.payload.effect = glz::raw_json{std::string{R"({"schema":3,"gain":4,"mode":2})"}};
+        REQUIRE(IsSuccess(Send(f.host, MessageType::PresetsSave, R"({"id":7,"name":"Song A2"})"),
+                          MessageType::PresetsSave));
+        REQUIRE(f.host.payload.presets.size() == 2);
+        const pedal::Preset* stored = pedal::FindPreset(f.host.payload, kSongA);
+        REQUIRE(stored != nullptr);
+        CHECK(stored->name == "Song A2");
+        CHECK(stored->controls.at("depth") == kDepthDefault);
+        CHECK(stored->effect.str == R"({"schema":3,"gain":4,"mode":2})");
+    }
+
+    SUBCASE("a wrong effect value is rejected with its location") {
+        const auto error =
+            f.Error(MessageType::PresetsSave,
+                    R"({"id":12,"name":"Song C","settings":{"effect":{"gain":"loud"}}})");
+        CHECK(error.error == "invalid");
+        REQUIRE(error.location.has_value());
+        CHECK(error.location->section == "effect");
+        CHECK(f.host.payload.presets.size() == 2);
+    }
+
+    SUBCASE("limits and names") {
+        CHECK(f.Error(MessageType::PresetsSave, R"({"name":"x"})").error == "invalid");
+        CHECK(f.Error(MessageType::PresetsSave, R"({"id":12,"name":""})").error == "invalid");
+        f.host.limits.maxPresets = 2;
+        const auto tooMany = f.Error(MessageType::PresetsSave, R"({"id":12,"name":"Song C"})");
+        CHECK(tooMany.error == "invalid");
+        CHECK(tooMany.message == "too many presets");
+        // Replacing an existing preset does not add one.
+        CHECK(IsSuccess(Send(f.host, MessageType::PresetsSave, R"({"id":9,"name":"B"})"),
+                        MessageType::PresetsSave));
+        f.host.limits.maxDocumentSize = kTinyDocument;
+        CHECK(f.Error(MessageType::PresetsSave, R"({"id":9,"name":"B"})").error == "too_large");
+        CHECK(f.Error(MessageType::PresetsSave, "nope").error == "malformed");
+        CHECK(f.host.payload.presets.size() == 2);
+    }
+
+    SUBCASE("without an effect a payload cannot be validated") {
+        f.host.effect = nullptr;
+        CHECK(f.Error(MessageType::PresetsSave, R"({"id":12,"name":"C","settings":{}})").error ==
+              "failed");
+    }
+}
+
+TEST_CASE("presets.select and presets.delete") {
+    PresetFixture f;
+    f.host.payload.framework.modified = true;
+    REQUIRE(IsSuccess(Send(f.host, MessageType::PresetsSelect, R"({"id":7})"),
+                      MessageType::PresetsSelect));
+    CHECK(f.host.payload.framework.activePreset == kSongA);
+    CHECK_FALSE(f.host.payload.framework.modified);
+    CHECK(f.host.payload.framework.controls.at("depth") == kSongADepth);
+    CHECK(f.host.payload.effect.str == R"({"schema":3,"gain":0.25,"mode":1})");
+    REQUIRE(f.host.selected.has_value());
+    CHECK(f.host.selected->values.at(kDepthIndex) == kSongADepth);
+
+    CHECK(f.Error(MessageType::PresetsSelect, R"({"id":99})").error == "not_found");
+    CHECK(f.Error(MessageType::PresetsSelect, "{}").error == "invalid");
+
+    REQUIRE(IsSuccess(Send(f.host, MessageType::PresetsDelete, R"({"id":7})"),
+                      MessageType::PresetsDelete));
+    CHECK(f.host.payload.presets.size() == 1);
+    CHECK_FALSE(f.host.payload.framework.activePreset.has_value());
+    CHECK(f.host.payload.framework.controls.at("depth") == kSongADepth);  // live state kept
+    CHECK(f.Error(MessageType::PresetsDelete, R"({"id":7})").error == "not_found");
+    CHECK(f.Error(MessageType::PresetsDelete, "[").error == "malformed");
 }

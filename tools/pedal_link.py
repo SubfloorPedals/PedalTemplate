@@ -18,6 +18,12 @@ Examples:
     tools/pedal_link.py /dev/cu.usbmodem1101 log -o pedal.log
     tools/pedal_link.py /dev/cu.usbmodem1101 log --previous
     tools/pedal_link.py /dev/cu.usbmodem1101 reboot
+    tools/pedal_link.py /dev/cu.usbmodem1101 presets list
+    tools/pedal_link.py /dev/cu.usbmodem1101 presets save 1 "Song A"    # the live state
+    tools/pedal_link.py /dev/cu.usbmodem1101 presets save 2 "Song B" --file song_b.json
+    tools/pedal_link.py /dev/cu.usbmodem1101 presets get 1
+    tools/pedal_link.py /dev/cu.usbmodem1101 presets select 1
+    tools/pedal_link.py /dev/cu.usbmodem1101 presets delete 2
     tools/pedal_link.py /dev/cu.usbmodem1101 raw 0x40 '{}'
     tools/pedal_link.py --self-test
 """
@@ -42,6 +48,11 @@ TYPE_INFO = 0x10
 TYPE_SETTINGS_GET = 0x20
 TYPE_SETTINGS_PUT = 0x21
 TYPE_CONTROLS_DESCRIBE = 0x30
+TYPE_PRESETS_LIST = 0x40
+TYPE_PRESETS_GET = 0x41
+TYPE_PRESETS_SAVE = 0x42
+TYPE_PRESETS_SELECT = 0x43
+TYPE_PRESETS_DELETE = 0x44
 TYPE_LOG_GET = 0x60
 TYPE_REBOOT = 0x70
 
@@ -221,6 +232,38 @@ def download_log(link: Link, previous: bool, output: str | None):
         sys.stdout.buffer.write(bytes(data))
 
 
+def read_json_file(name: str):
+    source = sys.stdin if name == "-" else open(name, encoding="utf-8")
+    with source:
+        return json.load(source)
+
+
+def presets(link: Link, args):
+    action = args.action
+    if action == "list":
+        reply = link.request(TYPE_PRESETS_LIST)
+        for preset in reply["presets"]:
+            flags = ""
+            if preset["active"]:
+                flags = " (active, modified)" if preset["modified"] else " (active)"
+            print(f"{preset['id']:>5}  {preset['name']}{flags}")
+    elif action == "get":
+        print_json(link.request(TYPE_PRESETS_GET, {"id": args.id}))
+    elif action == "save":
+        body = {"id": args.id, "name": args.name}
+        if args.file:
+            # The shape of settings-get: {"framework": {"controls": ...}, "effect": ...}
+            body["settings"] = read_json_file(args.file)
+        link.request(TYPE_PRESETS_SAVE, body)
+        print("saved", file=sys.stderr)
+    elif action == "select":
+        link.request(TYPE_PRESETS_SELECT, {"id": args.id})
+        print("selected", file=sys.stderr)
+    elif action == "delete":
+        link.request(TYPE_PRESETS_DELETE, {"id": args.id})
+        print("deleted", file=sys.stderr)
+
+
 def run(args) -> int:
     link = Link(args.port, verbose=args.verbose)
     try:
@@ -239,10 +282,7 @@ def run(args) -> int:
         elif args.command == "settings-get":
             print_json(link.request(TYPE_SETTINGS_GET))
         elif args.command == "settings-put":
-            source = sys.stdin if args.file == "-" else open(args.file, encoding="utf-8")
-            with source:
-                body = json.load(source)
-            link.request(TYPE_SETTINGS_PUT, body)
+            link.request(TYPE_SETTINGS_PUT, read_json_file(args.file))
             print("applied", file=sys.stderr)
         elif args.command == "controls":
             print_json(link.request(TYPE_CONTROLS_DESCRIBE))
@@ -251,6 +291,8 @@ def run(args) -> int:
         elif args.command == "reboot":
             link.request(TYPE_REBOOT)
             print("rebooting", file=sys.stderr)
+        elif args.command == "presets":
+            presets(link, args)
         elif args.command == "raw":
             print_json(link.request(int(args.type, 0), json.loads(args.body)))
         return 0
@@ -296,6 +338,15 @@ def main() -> int:
     log.add_argument("--previous", action="store_true", help="the previous log file")
     log.add_argument("-o", "--output", help="write to a file instead of stdout")
     commands.add_parser("reboot", help="save settings and reboot")
+    preset_parser = commands.add_parser("presets", help="list, get, save, select, delete")
+    preset_actions = preset_parser.add_subparsers(dest="action", required=True)
+    preset_actions.add_parser("list", help="id, name, active, modified")
+    for action in ("get", "select", "delete"):
+        preset_actions.add_parser(action, help=f"{action} a preset").add_argument("id", type=int)
+    save = preset_actions.add_parser("save", help="save the live state or a JSON file")
+    save.add_argument("id", type=int)
+    save.add_argument("name")
+    save.add_argument("--file", help="settings JSON (settings-get shape), - for stdin")
     raw = commands.add_parser("raw", help="send any request type")
     raw.add_argument("type", help="message type, e.g. 0x40")
     raw.add_argument("body", nargs="?", default="{}", help="JSON body")

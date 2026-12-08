@@ -136,6 +136,9 @@ private:
         pedal::SettingsPut put) override;
     [[nodiscard]] std::expected<pedal::LogRead, pedal::LinkError> ReadLog(
         pedal::LogFile file, std::uint64_t offset, std::span<char> buffer) override;
+    [[nodiscard]] std::expected<void, pedal::LinkError> SavePreset(pedal::Preset preset) override;
+    [[nodiscard]] std::expected<void, pedal::LinkError> SelectPreset(std::uint32_t id) override;
+    [[nodiscard]] std::expected<void, pedal::LinkError> DeletePreset(std::uint32_t id) override;
     void LogSummary();
 
     // Order matters: each member may use the ones above it.

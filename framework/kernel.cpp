@@ -28,6 +28,7 @@
 #include <pedal/effect_registration.h>
 #include <pedal/effect_settings.h>
 #include <pedal/log_file.h>
+#include <pedal/presets.h>
 #include <pedal/status_indication.h>
 
 #include <chrono>
@@ -475,6 +476,48 @@ std::expected<pedal::LogRead, pedal::LinkError> CKernel::ReadLog(pedal::LogFile 
                            std::to_string(static_cast<unsigned>(read.error())) + ")");
     }
     return pedal::LogRead{.fileSize = read->fileSize, .length = read->length};
+}
+
+std::expected<void, pedal::LinkError> CKernel::SavePreset(pedal::Preset preset) {
+    // Checked on a copy: a rejected save changes nothing and schedules no write.
+    pedal::SettingsPayload candidate = m_Settings.Payload();
+    const std::uint32_t id = preset.id;
+    if (const auto stored = pedal::StorePreset(candidate, std::move(preset)); !stored) {
+        return std::unexpected(pedal::PresetLinkError(stored.error()));
+    }
+    m_Settings.Change() = std::move(candidate);
+    m_Logger.Write(kFrom, LogNotice, "preset %u saved over USB", id);
+    return {};
+}
+
+std::expected<void, pedal::LinkError> CKernel::SelectPreset(std::uint32_t id) {
+    if (m_pEffect == nullptr) {
+        return LinkFailure("no effect");
+    }
+    const auto selection = pedal::PreparePresetSelection(
+        m_Settings.Payload(), id, pedal::kRegisteredEffect.hardware->controls);
+    if (!selection) {
+        return std::unexpected(pedal::PresetLinkError(selection.error()));
+    }
+    // The effect first (from the next block): if it refuses, nothing changes.
+    if (const auto applied = m_pEffect->ApplySettings(selection->effect); !applied) {
+        return LinkFailure(std::string{"preset effect settings: "} +
+                           pedal::SettingsCodecErrorName(applied.error()));
+    }
+    pedal::CommitPresetSelection(m_Settings.Change(), *selection);
+    // Potentiometers keep the preset's values until the knob moves (pickup rule).
+    m_Controls.Restore(selection->values);
+    m_Logger.Write(kFrom, LogNotice, "preset %u selected", id);
+    return {};
+}
+
+std::expected<void, pedal::LinkError> CKernel::DeletePreset(std::uint32_t id) {
+    if (pedal::FindPreset(m_Settings.Payload(), id) == nullptr) {
+        return std::unexpected(pedal::PresetLinkError(pedal::PresetError::NotFound));
+    }
+    static_cast<void>(pedal::DeletePreset(m_Settings.Change(), id));
+    m_Logger.Write(kFrom, LogNotice, "preset %u deleted", id);
+    return {};
 }
 
 void CKernel::SetRelayEnergized(bool energized) noexcept {

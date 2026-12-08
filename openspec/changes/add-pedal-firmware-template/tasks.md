@@ -217,16 +217,16 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 19. Presets
 
-- [ ] 19.1 Implement the preset service on core 0: select copies a preset into the live state and publishes it through the triple buffer
-- [ ] 19.2 Track `activePreset` and the `modified` flag; set `modified` on any later control or settings change
-- [ ] 19.3 Persist the active preset and live state through the settings writer and restore both at power-on
-- [ ] 19.4 Trigger the potentiometer pickup rule on preset selection
-- [ ] 19.5 Implement `presets.list` (id, name, active, modified)
-- [ ] 19.6 Implement `presets.get`
-- [ ] 19.7 Implement `presets.save` from a given payload or the live state, validated like a settings write, with limit checks
-- [ ] 19.8 Implement `presets.select`
-- [ ] 19.9 Implement `presets.delete`, clearing the active id when the active preset is deleted
-- [ ] 19.10 Extend the Python host script with preset commands
+- [x] 19.1 Implement the preset service on core 0: select copies a preset into the live state and publishes it through the triple buffer
+- [x] 19.2 Track `activePreset` and the `modified` flag; set `modified` on any later control or settings change
+- [x] 19.3 Persist the active preset and live state through the settings writer and restore both at power-on
+- [x] 19.4 Trigger the potentiometer pickup rule on preset selection
+- [x] 19.5 Implement `presets.list` (id, name, active, modified)
+- [x] 19.6 Implement `presets.get`
+- [x] 19.7 Implement `presets.save` from a given payload or the live state, validated like a settings write, with limit checks
+- [x] 19.8 Implement `presets.select`
+- [x] 19.9 Implement `presets.delete`, clearing the active id when the active preset is deleted
+- [x] 19.10 Extend the Python host script with preset commands
 
 ## 20. Firmware update and trial confirmation
 

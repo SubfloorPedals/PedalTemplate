@@ -122,5 +122,7 @@ static_assert(kBootReservedSectors <= kBootPartitionSize / kSectorSize,
 // Build-time settings: a save that would exceed either is rejected.
 inline constexpr std::uint32_t kMaxPresets = 32;
 inline constexpr std::uint32_t kMaxSettingsDocumentSize = 64 * kKiB;
+// Longest preset name in bytes (UTF-8); a preset needs a name.
+inline constexpr std::uint32_t kMaxPresetNameLength = 64;
 
 }  // namespace pedal
