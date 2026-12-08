@@ -29,7 +29,8 @@ FRAMEWORK_SOURCES := main.cpp kernel.cpp cores.cpp watchdog_service.cpp syscalls
                      audio/da7212_controller.cpp audio/sound_device.cpp audio/audio_engine.cpp \
                      storage/ram_log.cpp storage/sd_card.cpp storage/settings_volume.cpp \
                      storage/settings_store.cpp storage/log_writer.cpp \
-                     storage/boot_state_store.cpp storage/fatfs/diskio.cpp
+                     storage/boot_state_store.cpp storage/fatfs/diskio.cpp \
+                     usb/cdc_gadget.cpp usb/usb_link.cpp
 CORE_SOURCES      := $(notdir $(wildcard $(REPO_ROOT)/core/src/*.cpp))
 EFFECT_SOURCES    := $(notdir $(wildcard $(EFFECT_DIR)/*.cpp))
 SOURCES           := $(notdir $(FRAMEWORK_SOURCES)) $(CORE_SOURCES) $(EFFECT_SOURCES)
@@ -65,6 +66,8 @@ INCLUDE := $(CIRCLE_STDLIB_INCLUDES) $(INCLUDE) -I $(REPO_ROOT)/core/include -I 
 # are replaced by syscalls.cpp, so the glue that needs Circle's FatFs is never
 # linked; Circle's FatFs library itself is left out, ours replaces it.
 LIBS := $(CIRCLEHOME)/addon/SDCard/libsdcard.a \
+        $(CIRCLEHOME)/lib/usb/gadget/libusbgadget.a \
+        $(CIRCLEHOME)/lib/usb/libusb.a \
         $(CIRCLEHOME)/lib/sound/libsound.a \
         $(CIRCLEHOME)/lib/fs/libfs.a \
         $(CIRCLEHOME)/lib/libcircle.a \

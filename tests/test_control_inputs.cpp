@@ -216,6 +216,23 @@ TEST_CASE("a potentiometer holds the stored value until the knob moves") {
     CHECK(f.values.Value(kPotIndex) == before);
 }
 
+TEST_CASE("restore sets values from the host without change bits") {
+    constexpr float kRestoredDepth = 75.4F;
+    constexpr float kRestoredTone = 60.0F;
+    constexpr float kSnappedDepth = 75.0F;
+    Fixture f;
+    f.pins.closed.at(kLevel.number) = true;
+    f.inputs.Start(Stored(1.0F, 1.0F, kStoredDepth, kStoredTone), f.pins, f.now);
+    f.inputs.Restore(Stored(0.0F, 0.0F, kRestoredDepth, kRestoredTone));
+    CHECK(f.values.Value(kToggleIndex) == 0.0F);
+    CHECK(f.values.Value(kLevelIndex) == 1.0F);             // the contact decides
+    CHECK(f.values.Value(kEncoderIndex) == kSnappedDepth);  // snapped to the step
+    CHECK(f.values.Value(kPotIndex) == kRestoredTone);      // held until the knob moves
+    CHECK(f.inputs.TakeChanges() == 0);
+    f.inputs.Restore(Stored(1.0F, 0.0F, kRestoredDepth, kRestoredTone));
+    CHECK(f.values.Value(kToggleIndex) == 1.0F);
+}
+
 TEST_CASE("MCP3008 transfers") {
     constexpr pedal::Mcp3008Transfer kChannel3{0x01, 0xB0, 0x00};
     constexpr std::uint8_t kChannel7 = 7;

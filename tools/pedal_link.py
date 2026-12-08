@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Bench tool for the pedal's USB link (design D11, task 18.12).
+
+Talks to the pedal over its CDC serial port: framing, requests, replies.
+Needs pyserial (pip install pyserial) for everything except --self-test.
+
+Frame: 0x00 | COBS(type u8 | flags u8 | request_id u16 LE | payload |
+crc32 u32 LE) | 0x00. Payloads are JSON. A request has a request id above 0
+and no flags; its response has the same type and id and the Response flag
+(plus the Error flag for {"error", "message"[, "location"]}).
+
+Examples:
+    tools/pedal_link.py /dev/cu.usbmodem1101 info
+    tools/pedal_link.py /dev/cu.usbmodem1101 settings-get > settings.json
+    tools/pedal_link.py /dev/cu.usbmodem1101 settings-put settings.json
+    tools/pedal_link.py /dev/cu.usbmodem1101 controls
+    tools/pedal_link.py /dev/cu.usbmodem1101 log -o pedal.log
+    tools/pedal_link.py /dev/cu.usbmodem1101 log --previous
+    tools/pedal_link.py /dev/cu.usbmodem1101 reboot
+    tools/pedal_link.py /dev/cu.usbmodem1101 raw 0x40 '{}'
+    tools/pedal_link.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import struct
+import sys
+import time
+import zlib
+
+FLAG_RESPONSE = 0x01
+FLAG_ERROR = 0x02
+MAX_FRAME_SIZE = 8 * 1024  # decoded: header, payload, CRC
+HEADER = struct.Struct("<BBH")
+
+TYPE_HELLO = 0x01
+TYPE_INFO = 0x10
+TYPE_SETTINGS_GET = 0x20
+TYPE_SETTINGS_PUT = 0x21
+TYPE_CONTROLS_DESCRIBE = 0x30
+TYPE_LOG_GET = 0x60
+TYPE_REBOOT = 0x70
+
+HELLO_TIMEOUT = 2.0
+REPLY_TIMEOUT = 3.0
+
+
+class LinkError(Exception):
+    """An error response from the pedal, or no response."""
+
+
+# --- Framing -------------------------------------------------------------------
+
+
+def cobs_encode(data: bytes) -> bytes:
+    out = bytearray()
+    block = bytearray()
+    for byte in data:
+        if byte == 0:
+            out.append(len(block) + 1)
+            out += block
+            block.clear()
+        else:
+            block.append(byte)
+            if len(block) == 254:
+                out.append(255)
+                out += block
+                block.clear()
+    out.append(len(block) + 1)
+    out += block
+    return bytes(out)
+
+
+def cobs_decode(data: bytes) -> bytes:
+    out = bytearray()
+    index = 0
+    while index < len(data):
+        code = data[index]
+        if code == 0:
+            raise ValueError("zero byte inside a COBS frame")
+        end = index + code
+        if end > len(data):
+            raise ValueError("COBS block runs past the frame")
+        out += data[index + 1 : end]
+        index = end
+        if code != 255 and index < len(data):
+            out.append(0)
+    return bytes(out)
+
+
+def encode_frame(msg_type: int, flags: int, request_id: int, payload: bytes) -> bytes:
+    body = HEADER.pack(msg_type, flags, request_id) + payload
+    body += struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+    if len(body) > MAX_FRAME_SIZE:
+        raise ValueError(f"frame of {len(body)} bytes exceeds {MAX_FRAME_SIZE}")
+    return b"\x00" + cobs_encode(body) + b"\x00"
+
+
+def decode_frame(encoded: bytes) -> tuple[int, int, int, bytes]:
+    raw = cobs_decode(encoded)
+    if len(raw) < HEADER.size + 4:
+        raise ValueError("frame shorter than header and CRC")
+    (crc,) = struct.unpack("<I", raw[-4:])
+    if zlib.crc32(raw[:-4]) & 0xFFFFFFFF != crc:
+        raise ValueError("CRC32 mismatch")
+    msg_type, flags, request_id = HEADER.unpack(raw[: HEADER.size])
+    return msg_type, flags, request_id, raw[HEADER.size : -4]
+
+
+def parse_json(payload: bytes):
+    # Log chunks may carry bytes that are not UTF-8 (or a character cut at the
+    # chunk boundary): surrogateescape keeps them, encode() restores them.
+    return json.loads(payload.decode("utf-8", "surrogateescape"))
+
+
+# --- Link ----------------------------------------------------------------------
+
+
+class Link:
+    def __init__(self, port: str, verbose: bool = False):
+        import serial  # pyserial; imported here so --self-test works without it
+
+        self.verbose = verbose
+        self.serial = serial.Serial(port, timeout=0.1)
+        self.serial.dtr = True  # the pedal sends hello on the rising DTR edge
+        self.buffer = bytearray()
+        self.ids = itertools.cycle(range(1, 0x10000))
+        self.hello = None
+
+    def close(self):
+        self.serial.close()
+
+    def frames(self, timeout: float):
+        """Yields decoded frames until the timeout passes without a new one."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            chunk = self.serial.read(4096)
+            if chunk:
+                self.buffer += chunk
+            while b"\x00" in self.buffer:
+                encoded, _, rest = bytes(self.buffer).partition(b"\x00")
+                self.buffer = bytearray(rest)
+                if not encoded:
+                    continue
+                try:
+                    frame = decode_frame(encoded)
+                except ValueError as error:
+                    self.log(f"dropped an unreadable frame: {error}")
+                    continue
+                self.log(f"<- type 0x{frame[0]:02x} flags 0x{frame[1]:02x} id {frame[2]}")
+                yield frame
+                deadline = time.monotonic() + timeout
+
+    def wait_for_hello(self) -> dict | None:
+        # Frames queued before the port opened come first: skip to hello.
+        for msg_type, _, request_id, payload in self.frames(HELLO_TIMEOUT):
+            if msg_type == TYPE_HELLO and request_id == 0:
+                self.hello = parse_json(payload)
+                return self.hello
+        return None
+
+    def request(self, msg_type: int, body=None, timeout: float = REPLY_TIMEOUT):
+        request_id = next(self.ids)
+        payload = json.dumps({} if body is None else body).encode()
+        self.log(f"-> type 0x{msg_type:02x} id {request_id}: {payload[:200]!r}")
+        self.serial.write(encode_frame(msg_type, 0, request_id, payload))
+        for reply_type, flags, reply_id, reply in self.frames(timeout):
+            if reply_id != request_id or not flags & FLAG_RESPONSE:
+                continue  # hello, or a reply to an earlier request
+            data = parse_json(reply)
+            if flags & FLAG_ERROR or reply_type != msg_type:
+                raise LinkError(describe_error(data))
+            return data
+        raise LinkError(f"no response to request {request_id} within {timeout} s")
+
+    def log(self, text: str):
+        if self.verbose:
+            print(text, file=sys.stderr)
+
+
+def describe_error(data: dict) -> str:
+    text = f"{data.get('error', '?')}: {data.get('message', '')}"
+    location = data.get("location")
+    if location:
+        text += (
+            f" (in {location.get('section', '?')}, line {location.get('line')}, "
+            f"column {location.get('column')}: {location.get('reason')})"
+        )
+    return text
+
+
+# --- Commands ------------------------------------------------------------------
+
+
+def print_json(data):
+    json.dump(data, sys.stdout, indent=2, ensure_ascii=False)
+    print()
+
+
+def download_log(link: Link, previous: bool, output: str | None):
+    name = "previous" if previous else "current"
+    data = bytearray()
+    offset = 0
+    while True:
+        chunk = link.request(TYPE_LOG_GET, {"file": name, "offset": offset})
+        piece = chunk["data"].encode("utf-8", "surrogateescape")
+        data += piece
+        offset += len(piece)
+        print(f"\r{offset} / {chunk['size']} bytes", end="", file=sys.stderr)
+        if not piece or offset >= chunk["size"]:
+            break
+    print(file=sys.stderr)
+    if output:
+        with open(output, "wb") as file:
+            file.write(data)
+    else:
+        sys.stdout.buffer.write(bytes(data))
+
+
+def run(args) -> int:
+    link = Link(args.port, verbose=args.verbose)
+    try:
+        hello = link.wait_for_hello()
+        if hello is None:
+            print("no hello from the pedal (port already open elsewhere?)", file=sys.stderr)
+        else:
+            print(
+                f"pedal {hello.get('device_id')}, protocol {hello.get('protocol')}",
+                file=sys.stderr,
+            )
+        if args.command == "hello":
+            return 0 if hello is not None else 1
+        if args.command == "info":
+            print_json(link.request(TYPE_INFO))
+        elif args.command == "settings-get":
+            print_json(link.request(TYPE_SETTINGS_GET))
+        elif args.command == "settings-put":
+            source = sys.stdin if args.file == "-" else open(args.file, encoding="utf-8")
+            with source:
+                body = json.load(source)
+            link.request(TYPE_SETTINGS_PUT, body)
+            print("applied", file=sys.stderr)
+        elif args.command == "controls":
+            print_json(link.request(TYPE_CONTROLS_DESCRIBE))
+        elif args.command == "log":
+            download_log(link, args.previous, args.output)
+        elif args.command == "reboot":
+            link.request(TYPE_REBOOT)
+            print("rebooting", file=sys.stderr)
+        elif args.command == "raw":
+            print_json(link.request(int(args.type, 0), json.loads(args.body)))
+        return 0
+    except LinkError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    finally:
+        link.close()
+
+
+def self_test() -> int:
+    for sample in (b"", b"\x00", b"\x11\x00\x22", bytes(range(1, 256)) * 3, bytes(600)):
+        assert cobs_decode(cobs_encode(sample)) == sample, sample[:16]
+    frame = encode_frame(TYPE_INFO, 0, 7, b'{"a":1}')
+    assert frame[0] == 0 and frame[-1] == 0 and b"\x00" not in frame[1:-1]
+    assert decode_frame(frame[1:-1]) == (TYPE_INFO, 0, 7, b'{"a":1}')
+    corrupted = bytearray(frame[1:-1])
+    corrupted[3] ^= 0x01
+    try:
+        decode_frame(bytes(corrupted))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("corrupted frame accepted")
+    assert zlib.crc32(b"123456789") == 0xCBF43926  # the CRC of core/src/crc32.cpp
+    print("self-test passed")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--self-test", action="store_true", help="check the framing offline")
+    parser.add_argument("-v", "--verbose", action="store_true", help="trace frames on stderr")
+    parser.add_argument("port", nargs="?", help="serial port of the pedal")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("hello", help="wait for the hello frame")
+    commands.add_parser("info", help="device information")
+    commands.add_parser("settings-get", help="live settings (framework and effect)")
+    put = commands.add_parser("settings-put", help="apply settings from a JSON file")
+    put.add_argument("file", help="JSON file, - for stdin")
+    commands.add_parser("controls", help="control declarations and values")
+    log = commands.add_parser("log", help="download the log file")
+    log.add_argument("--previous", action="store_true", help="the previous log file")
+    log.add_argument("-o", "--output", help="write to a file instead of stdout")
+    commands.add_parser("reboot", help="save settings and reboot")
+    raw = commands.add_parser("raw", help="send any request type")
+    raw.add_argument("type", help="message type, e.g. 0x40")
+    raw.add_argument("body", nargs="?", default="{}", help="JSON body")
+    args = parser.parse_args()
+
+    if args.self_test:
+        return self_test()
+    if not args.port or not args.command:
+        parser.error("a port and a command are needed")
+    return run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

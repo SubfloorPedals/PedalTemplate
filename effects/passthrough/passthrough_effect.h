@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <string_view>
 
 struct PassthroughSettings {
     static constexpr unsigned schema = 1;  // raise it when the members change
@@ -45,6 +46,10 @@ struct PassthroughSettings {
 
 class PassthroughEffect final : public pedal::Effect<PassthroughSettings> {
 public:
+    // Reported to the companion app (device information).
+    static constexpr std::string_view kName = "passthrough";
+    static constexpr std::string_view kVersion = "1.0.0";
+
     // Default pins (docs/dev/codec-zero.md, task 2.7): all free on the Codec
     // Zero, the UART (14/15) left alone. The MCP3008 on SPI0 CE0 reserves
     // GPIO 7 to 11 for the bus; drop .adc if the pedal has no potentiometers.

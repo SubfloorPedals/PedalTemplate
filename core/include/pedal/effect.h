@@ -59,6 +59,7 @@
 #include <pedal/audio_block.h>
 #include <pedal/audio_config.h>
 #include <pedal/control_values.h>
+#include <pedal/json_error.h>
 #include <pedal/settings.h>
 #include <pedal/settings_codec.h>
 #include <pedal/triple_buffer.h>
@@ -104,6 +105,12 @@ public:
     // The settings applied last, as an effect section with "schema".
     [[nodiscard]] virtual std::expected<std::string, SettingsCodecError> SerializeSettings()
         const = 0;
+
+    // Checks an effect section from the host without applying it, and
+    // returns it normalized (defaults filled in, "schema" stamped), or where
+    // it failed (usb-config-link spec, "Read and write settings").
+    [[nodiscard]] virtual std::expected<std::string, JsonError> NormalizeSettings(
+        std::string_view effectJson) const = 0;
 
     // Calls Init with the settings applied so far. Before the audio start.
     [[nodiscard]] virtual bool Start(const EffectContext& context) = 0;
@@ -151,6 +158,11 @@ public:
 
     [[nodiscard]] std::expected<std::string, SettingsCodecError> SerializeSettings() const final {
         return SettingsCodec<Settings>::Write(m_Applied);
+    }
+
+    [[nodiscard]] std::expected<std::string, JsonError> NormalizeSettings(
+        std::string_view effectJson) const final {
+        return SettingsCodec<Settings>::Normalize(effectJson);
     }
 
     [[nodiscard]] bool Start(const EffectContext& context) final {

@@ -1,0 +1,579 @@
+/*
+ *  test_link.cpp
+ *  PedalTemplate
+ *
+ *  Created by Thomas Bonk on 2026-12-07
+ *  Copyright 2026 Thomas Bonk <thomas@meandmymac.de>
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+// Included first to check that the headers are self-contained.
+#include <pedal/json_error.h>
+#include <pedal/link.h>
+
+#include <doctest/doctest.h>
+#include <glaze/json/read.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// Glaze reflects only types with linkage: not in the unnamed namespace.
+namespace link_test {
+
+constexpr unsigned kSchema = 3;
+
+struct LinkSettings {
+    static constexpr unsigned schema = kSchema;
+
+    float gain = 1.0F;
+    int mode = 0;
+};
+
+// The replies as the host reads them.
+struct ErrorReply {
+    std::string error;
+    std::string message;
+    std::optional<pedal::JsonError> location;
+};
+
+struct EffectReply {
+    std::string name;
+    std::string version;
+};
+
+struct InfoReply {
+    std::string device_id;
+    std::string framework_version;
+    unsigned protocol = 0;
+    EffectReply effect;
+    std::optional<std::string> active_slot;
+    unsigned settings_schema = 0;
+};
+
+struct ControlReply {
+    std::string id;
+    std::string name;
+    std::string type;
+    std::optional<std::string> mode;
+    float min = 0.0F;
+    float max = 0.0F;
+    float step = 0.0F;
+    float default_value = 0.0F;
+    float value = 0.0F;
+};
+
+struct ControlsReply {
+    std::vector<ControlReply> controls;
+};
+
+struct LogReply {
+    std::string file;
+    std::uint64_t offset = 0;
+    std::uint64_t size = 0;
+    std::string data;
+};
+
+}  // namespace link_test
+
+namespace {
+
+using link_test::kSchema;
+using link_test::LinkSettings;
+using pedal::FrameHeader;
+using pedal::Gpio;
+using pedal::LinkError;
+using pedal::LinkErrorCode;
+using pedal::LinkReply;
+using pedal::MessageType;
+
+constexpr std::uint16_t kRequestId = 42;
+constexpr std::uint16_t kRejectedId = 5;
+constexpr std::size_t kBoostIndex = 0;
+constexpr std::size_t kDepthIndex = 1;
+constexpr pedal::ValueRange kPercent{.minimum = 0.0F, .maximum = 100.0F, .step = 1.0F};
+constexpr float kDepthDefault = 40.0F;
+constexpr float kDepthNow = 55.0F;
+constexpr float kDepthMax = 100.0F;
+constexpr std::size_t kExtra = 10;
+constexpr std::uint8_t kUnknownType = 0x99;
+constexpr std::size_t kOversized = pedal::kMaxPayloadSize + 100;
+constexpr std::uint8_t kFiller = 0x55;  // no zero bytes: the worst case for COBS
+
+class LinkEffect final : public pedal::Effect<LinkSettings> {
+public:
+    static constexpr pedal::Hardware kHardware{
+        .relay = Gpio{.number = 17},
+        .footswitch = Gpio{.number = 5},
+        .statusLed = {},
+        .controls = {pedal::SwitchControl("boost", "Boost", Gpio{.number = 4}),
+                     pedal::EncoderControl("depth", "Depth", Gpio{.number = 6}, Gpio{.number = 12},
+                                           kPercent, kDepthDefault)},
+        .adc = {},
+        .display = {},
+    };
+
+    void Process(pedal::AudioBlock& /*block*/,
+                 const pedal::ControlValues& /*controls*/) noexcept override {}
+};
+
+class FakeHost final : public pedal::ILinkHost {
+public:
+    pedal::DeviceInfo GetDeviceInfo() override { return info; }
+    const pedal::SettingsPayload& LiveSettings() override { return payload; }
+    const pedal::EffectBase* Effect() override { return effect; }
+    const pedal::ControlList& Controls() override { return LinkEffect::kHardware.controls; }
+    const pedal::ControlValues& Values() override { return values; }
+
+    std::expected<void, LinkError> ApplySettings(pedal::SettingsPut put) override {
+        if (applyError.has_value()) {
+            return std::unexpected{*applyError};
+        }
+        applied = std::move(put);
+        return {};
+    }
+
+    std::expected<pedal::LogRead, LinkError> ReadLog(pedal::LogFile file, std::uint64_t offset,
+                                                     std::span<char> buffer) override {
+        if (logError.has_value()) {
+            return std::unexpected{*logError};
+        }
+        lastLogFile = file;
+        const std::string& text = file == pedal::LogFile::Current ? currentLog : previousLog;
+        const std::size_t start = std::min<std::size_t>(offset, text.size());
+        const std::size_t length = std::min(buffer.size(), text.size() - start);
+        std::copy_n(text.begin() + static_cast<std::ptrdiff_t>(start), length, buffer.begin());
+        return pedal::LogRead{.fileSize = text.size(), .length = length};
+    }
+
+    void RequestReboot() override { ++reboots; }
+
+    pedal::DeviceInfo info{.deviceId = pedal::DeviceId{.vendor = 0x1234, .deviceType = 2},
+                           .effectName = "test",
+                           .effectVersion = "2.1.0",
+                           .activeSlot = pedal::BootSlotName::B,
+                           .settingsSchema = kSchema};
+    pedal::SettingsPayload payload;
+    const pedal::EffectBase* effect = nullptr;
+    pedal::ControlValues values;
+    std::optional<pedal::SettingsPut> applied;
+    std::optional<LinkError> applyError;
+    std::optional<LinkError> logError;
+    std::string currentLog;
+    std::string previousLog;
+    std::optional<pedal::LogFile> lastLogFile;
+    int reboots = 0;
+};
+
+LinkReply Send(FakeHost& host, std::uint8_t type, std::string_view body,
+               std::uint16_t requestId = kRequestId, std::uint8_t flags = 0) {
+    const std::vector<std::uint8_t> bytes(body.begin(), body.end());
+    const pedal::FrameResult frame{pedal::FrameView{
+        .header = {.type = type, .flags = flags, .requestId = requestId}, .payload = bytes}};
+    return pedal::DispatchFrame(frame, host);
+}
+
+LinkReply Send(FakeHost& host, MessageType type, std::string_view body = "{}") {
+    return Send(host, static_cast<std::uint8_t>(type), body);
+}
+
+template <typename T>
+T Parse(const std::string& json) {
+    T value{};
+    const glz::error_ctx error = glz::read_json(value, json);
+    INFO(json);
+    REQUIRE_FALSE(error);
+    return value;
+}
+
+bool IsError(const LinkReply& reply) {
+    return reply.header.flags == (pedal::kFlagResponse | pedal::kFlagError);
+}
+
+bool IsSuccess(const LinkReply& reply, MessageType type) {
+    return reply.header.flags == pedal::kFlagResponse &&
+           reply.header.type == static_cast<std::uint8_t>(type) &&
+           reply.header.requestId == kRequestId;
+}
+
+}  // namespace
+
+TEST_CASE("hello names the device and the protocol") {
+    const pedal::DeviceId id{.vendor = 0x1234, .deviceType = 2};
+    CHECK(pedal::HelloJson(id) == R"({"device_id":"0x0000123400000002","protocol":1})");
+    const LinkReply hello = pedal::HelloMessage(id);
+    CHECK(hello.header == FrameHeader{.type = 0x01, .flags = 0, .requestId = 0});
+    CHECK(hello.payload == pedal::HelloJson(id));
+}
+
+TEST_CASE("info reports device, framework, effect and slot") {
+    FakeHost host;
+    LinkReply reply = Send(host, MessageType::Info);
+    REQUIRE(IsSuccess(reply, MessageType::Info));
+    auto info = Parse<link_test::InfoReply>(reply.payload);
+    CHECK(info.device_id == "0x0000123400000002");
+    CHECK(info.framework_version == pedal::kFrameworkVersion);
+    CHECK(info.protocol == pedal::kLinkProtocolVersion);
+    CHECK(info.effect.name == "test");
+    CHECK(info.effect.version == "2.1.0");
+    CHECK(info.active_slot == std::optional<std::string>{"B"});
+    CHECK(info.settings_schema == kSchema);
+
+    host.info.activeSlot = pedal::BootSlotName::Unknown;
+    reply = Send(host, MessageType::Info);
+    CHECK(reply.payload.find("active_slot") == std::string::npos);
+    host.info.activeSlot = pedal::BootSlotName::A;
+    info = Parse<link_test::InfoReply>(Send(host, MessageType::Info).payload);
+    CHECK(info.active_slot == std::optional<std::string>{"A"});
+}
+
+TEST_CASE("unknown and reserved request types are unsupported") {
+    FakeHost host;
+    for (const std::uint8_t type :
+         {kUnknownType, static_cast<std::uint8_t>(MessageType::PresetsList),
+          static_cast<std::uint8_t>(MessageType::UpdateBegin),
+          static_cast<std::uint8_t>(MessageType::Hello)}) {
+        const LinkReply reply = Send(host, type, "{}");
+        CHECK(IsError(reply));
+        CHECK(reply.header.type == type);
+        CHECK(reply.header.requestId == kRequestId);
+        const auto error = Parse<link_test::ErrorReply>(reply.payload);
+        CHECK(error.error == "unsupported");
+        CHECK_FALSE(error.location.has_value());
+    }
+}
+
+TEST_CASE("a request needs a request id and no flags") {
+    FakeHost host;
+    const auto info = static_cast<std::uint8_t>(MessageType::Info);
+    for (const LinkReply& reply :
+         {Send(host, info, "{}", 0), Send(host, info, "{}", kRequestId, pedal::kFlagResponse)}) {
+        CHECK(IsError(reply));
+        CHECK(Parse<link_test::ErrorReply>(reply.payload).error == "malformed");
+    }
+}
+
+TEST_CASE("unreadable frames get an error of type none") {
+    FakeHost host;
+    const pedal::FrameResult badCrc{std::unexpected{
+        pedal::FrameFailure{.error = pedal::FrameError::BadCrc, .requestId = kRejectedId}}};
+    LinkReply reply = pedal::DispatchFrame(badCrc, host);
+    CHECK(reply.header == FrameHeader{.type = 0,
+                                      .flags = pedal::kFlagResponse | pedal::kFlagError,
+                                      .requestId = kRejectedId});
+    auto error = Parse<link_test::ErrorReply>(reply.payload);
+    CHECK(error.error == "malformed");
+    CHECK(error.message == "CRC32 mismatch");
+
+    const pedal::FrameResult tooLarge{std::unexpected{
+        pedal::FrameFailure{.error = pedal::FrameError::TooLarge, .requestId = {}}}};
+    reply = pedal::DispatchFrame(tooLarge, host);
+    CHECK(reply.header.requestId == 0);
+    CHECK(Parse<link_test::ErrorReply>(reply.payload).error == "too_large");
+
+    for (const pedal::FrameError frameError :
+         {pedal::FrameError::BadEncoding, pedal::FrameError::TooShort,
+          pedal::FrameError::OutputTooSmall}) {
+        const pedal::FrameResult rejected{
+            std::unexpected{pedal::FrameFailure{.error = frameError, .requestId = {}}}};
+        error = Parse<link_test::ErrorReply>(pedal::DispatchFrame(rejected, host).payload);
+        CHECK(error.error == "malformed");
+        CHECK_FALSE(error.message.empty());
+    }
+}
+
+TEST_CASE("error names") {
+    CHECK(pedal::LinkErrorName(LinkErrorCode::Unsupported) == "unsupported");
+    CHECK(pedal::LinkErrorName(LinkErrorCode::Malformed) == "malformed");
+    CHECK(pedal::LinkErrorName(LinkErrorCode::Invalid) == "invalid");
+    CHECK(pedal::LinkErrorName(LinkErrorCode::TooLarge) == "too_large");
+    CHECK(pedal::LinkErrorName(LinkErrorCode::Failed) == "failed");
+    CHECK(pedal::ErrorJson(
+              LinkError{.code = LinkErrorCode::Failed, .message = "x", .location = {}}) ==
+          R"({"error":"failed","message":"x"})");
+}
+
+TEST_CASE("settings.get returns the framework and effect sections only") {
+    FakeHost host;
+    host.payload.framework.controls = {{"depth", kDepthNow}};
+    host.payload.effect = glz::raw_json{std::string{R"({"schema":3,"gain":0.5})"}};
+    pedal::Preset lead;
+    lead.id = 1;
+    lead.name = "Lead";
+    host.payload.presets.push_back(lead);
+    const LinkReply reply = Send(host, MessageType::SettingsGet);
+    REQUIRE(IsSuccess(reply, MessageType::SettingsGet));
+    CHECK(reply.payload.find(R"("effect":{"schema":3,"gain":0.5})") != std::string::npos);
+    CHECK(reply.payload.find(R"("controls":{"depth":55})") != std::string::npos);
+    CHECK(reply.payload.find(R"("powerOn":"last")") != std::string::npos);
+    CHECK(reply.payload.find("presets") == std::string::npos);
+    CHECK(reply.payload.find("Lead") == std::string::npos);
+}
+
+TEST_CASE("a response beyond one frame is too large") {
+    FakeHost host;
+    host.payload.effect = glz::raw_json{R"({"pad":")" + std::string(kOversized, 'x') + R"("})"};
+    const LinkReply reply = Send(host, MessageType::SettingsGet);
+    CHECK(IsError(reply));
+    CHECK(Parse<link_test::ErrorReply>(reply.payload).error == "too_large");
+}
+
+TEST_CASE("settings.put validates, normalizes and hands the settings over") {
+    LinkEffect effect;
+    FakeHost host;
+    host.effect = &effect;
+
+    SUBCASE("valid") {
+        const LinkReply reply = Send(
+            host, MessageType::SettingsPut,
+            R"({"framework":{"bypass":{"powerOn":"engaged"},"controls":{"depth":150,"boost":1}},)"
+            R"("effect":{"gain":0.5},"presets":[]})");
+        REQUIRE(IsSuccess(reply, MessageType::SettingsPut));
+        CHECK(reply.payload == "{}");
+        REQUIRE(host.applied.has_value());
+        const pedal::SettingsPut& put = *host.applied;
+        CHECK(put.powerOn == pedal::BypassPowerOn::Engaged);
+        CHECK(put.controls.at("depth") == kDepthMax);  // clamped
+        CHECK(put.controls.at("boost") == 1.0F);
+        CHECK(put.values.at(kDepthIndex) == kDepthMax);
+        CHECK(put.values.at(kBoostIndex) == 1.0F);
+        CHECK(put.effect.find(R"("schema":3)") != std::string::npos);
+        CHECK(put.effect.find(R"("gain":0.5)") != std::string::npos);
+        CHECK(put.effect.find(R"("mode":0)") != std::string::npos);  // default filled in
+    }
+
+    SUBCASE("missing sections take the defaults") {
+        REQUIRE(IsSuccess(Send(host, MessageType::SettingsPut, "{}"), MessageType::SettingsPut));
+        REQUIRE(host.applied.has_value());
+        CHECK(host.applied->powerOn == pedal::BypassPowerOn::Last);
+        CHECK(host.applied->controls.at("depth") == kDepthDefault);
+        CHECK(host.applied->values.at(kDepthIndex) == kDepthDefault);
+    }
+
+    SUBCASE("a wrong effect value names its place in the effect section") {
+        const LinkReply reply =
+            Send(host, MessageType::SettingsPut, "{\"effect\": {\n  \"gain\": \"loud\"\n}}");
+        CHECK(IsError(reply));
+        const auto error = Parse<link_test::ErrorReply>(reply.payload);
+        CHECK(error.error == "invalid");
+        REQUIRE(error.location.has_value());
+        CHECK(error.location->section == "effect");
+        CHECK(error.location->line == 2);
+        CHECK(error.location->column > 1);
+        CHECK_FALSE(error.location->reason.empty());
+        CHECK_FALSE(host.applied.has_value());
+    }
+
+    SUBCASE("unreadable JSON names its place in the request") {
+        const LinkReply reply = Send(host, MessageType::SettingsPut, "{\n\"framework\": [}");
+        const auto error = Parse<link_test::ErrorReply>(reply.payload);
+        CHECK(error.error == "invalid");
+        REQUIRE(error.location.has_value());
+        CHECK(error.location->section == "settings");
+        CHECK(error.location->line == 2);
+        CHECK_FALSE(host.applied.has_value());
+    }
+
+    SUBCASE("the host's refusal is passed on") {
+        host.applyError =
+            LinkError{.code = LinkErrorCode::Failed, .message = "no storage", .location = {}};
+        const auto error =
+            Parse<link_test::ErrorReply>(Send(host, MessageType::SettingsPut, "{}").payload);
+        CHECK(error.error == "failed");
+        CHECK(error.message == "no storage");
+    }
+
+    SUBCASE("without an effect nothing can be validated") {
+        host.effect = nullptr;
+        const auto error =
+            Parse<link_test::ErrorReply>(Send(host, MessageType::SettingsPut, "{}").payload);
+        CHECK(error.error == "failed");
+    }
+}
+
+TEST_CASE("controls.describe lists the declarations with their values") {
+    FakeHost host;
+    host.values.Reset(LinkEffect::kHardware.controls);
+    host.values.Set(kDepthIndex, kDepthNow);
+    const LinkReply reply = Send(host, MessageType::ControlsDescribe);
+    REQUIRE(IsSuccess(reply, MessageType::ControlsDescribe));
+    const auto described = Parse<link_test::ControlsReply>(reply.payload);
+    REQUIRE(described.controls.size() == 2);
+    const link_test::ControlReply& boost = described.controls.at(kBoostIndex);
+    CHECK(boost.id == "boost");
+    CHECK(boost.type == "switch");
+    CHECK(boost.mode == std::optional<std::string>{"toggle"});
+    const link_test::ControlReply& depth = described.controls.at(kDepthIndex);
+    CHECK(depth.id == "depth");
+    CHECK(depth.name == "Depth");
+    CHECK(depth.type == "encoder");
+    CHECK_FALSE(depth.mode.has_value());
+    CHECK(depth.min == 0.0F);
+    CHECK(depth.max == kDepthMax);
+    CHECK(depth.step == 1.0F);
+    CHECK(depth.default_value == kDepthDefault);
+    CHECK(depth.value == kDepthNow);
+}
+
+TEST_CASE("log.get returns a chunk of the log file") {
+    FakeHost host;
+    host.currentLog = "line one\nline two\n";
+    host.previousLog = "old";
+
+    SUBCASE("from an offset") {
+        const LinkReply reply = Send(host, MessageType::LogGet, R"({"offset":5})");
+        REQUIRE(IsSuccess(reply, MessageType::LogGet));
+        const auto chunk = Parse<link_test::LogReply>(reply.payload);
+        CHECK(chunk.file == "current");
+        CHECK(chunk.offset == 5);
+        CHECK(chunk.size == host.currentLog.size());
+        CHECK(chunk.data == "one\nline two\n");
+    }
+
+    SUBCASE("the previous file") {
+        const auto chunk = Parse<link_test::LogReply>(
+            Send(host, MessageType::LogGet, R"({"file":"previous"})").payload);
+        CHECK(host.lastLogFile == pedal::LogFile::Previous);
+        CHECK(chunk.file == "previous");
+        CHECK(chunk.data == "old");
+    }
+
+    SUBCASE("at most one chunk, control characters escaped") {
+        host.currentLog = std::string(pedal::kLogChunkSize + kExtra, '\x01');
+        const LinkReply reply = Send(host, MessageType::LogGet);
+        REQUIRE(IsSuccess(reply, MessageType::LogGet));
+        CHECK(reply.payload.size() <= pedal::kMaxPayloadSize);
+        const auto chunk = Parse<link_test::LogReply>(reply.payload);
+        CHECK(chunk.data.size() == pedal::kLogChunkSize);
+        CHECK(chunk.size == pedal::kLogChunkSize + kExtra);
+    }
+
+    SUBCASE("an unknown file is invalid") {
+        const auto error = Parse<link_test::ErrorReply>(
+            Send(host, MessageType::LogGet, R"({"file":"other"})").payload);
+        CHECK(error.error == "invalid");
+    }
+
+    SUBCASE("an unreadable request is malformed") {
+        const auto error =
+            Parse<link_test::ErrorReply>(Send(host, MessageType::LogGet, "offset=3").payload);
+        CHECK(error.error == "malformed");
+        REQUIRE(error.location.has_value());
+        CHECK(error.location->section == "request");
+    }
+
+    SUBCASE("a read failure is passed on") {
+        host.logError =
+            LinkError{.code = LinkErrorCode::Failed, .message = "no card", .location = {}};
+        const auto error = Parse<link_test::ErrorReply>(Send(host, MessageType::LogGet).payload);
+        CHECK(error.error == "failed");
+        CHECK(error.message == "no card");
+    }
+}
+
+TEST_CASE("reboot is acknowledged before it happens") {
+    FakeHost host;
+    const LinkReply reply = Send(host, MessageType::Reboot);
+    REQUIRE(IsSuccess(reply, MessageType::Reboot));
+    CHECK(reply.payload == "{}");
+    CHECK(host.reboots == 1);
+}
+
+TEST_CASE("the transmit queue holds two frames of the largest size") {
+    static pedal::LinkTxQueue queue;  // static storage, as in the framework
+    static pedal::FrameDecoder decoder;
+    queue.Clear();
+    decoder.Reset();
+    const FrameHeader header{.type = 0x20, .flags = pedal::kFlagResponse, .requestId = 9};
+    const std::vector<std::uint8_t> largest(pedal::kMaxPayloadSize, kFiller);
+
+    CHECK(queue.Empty());
+    CHECK(queue.HasRoomForFrame());
+    REQUIRE(queue.Push(header, largest));
+    CHECK(queue.HasRoomForFrame());
+    REQUIRE(queue.Push(pedal::HelloMessage(pedal::DeviceId{.vendor = 1, .deviceType = 1})));
+    CHECK_FALSE(queue.HasRoomForFrame());
+    const std::vector<std::uint8_t> tooLarge(pedal::kMaxPayloadSize + 1, kFiller);
+    CHECK_FALSE(queue.Push(header, tooLarge));
+
+    // Sent in two parts, the bytes decode to the same frames.
+    std::vector<FrameHeader> received;
+    std::size_t largestPayload = 0;
+    const auto feed = [&](std::span<const std::uint8_t> bytes) {
+        for (const std::uint8_t byte : bytes) {
+            if (const std::optional<pedal::FrameResult> frame = decoder.Push(byte)) {
+                REQUIRE(frame->has_value());
+                received.push_back((*frame)->header);
+                largestPayload = std::max(largestPayload, (*frame)->payload.size());
+            }
+        }
+    };
+    const std::size_t part = queue.Pending().size() / 3;
+    feed(queue.Pending().first(part));
+    queue.Consume(part);
+    feed(queue.Pending());
+    queue.Consume(queue.Pending().size() + 1);  // more than pending: empties it
+    CHECK(queue.Empty());
+    REQUIRE(received.size() == 2);
+    CHECK(received.at(0) == header);
+    CHECK(received.at(1).type == static_cast<std::uint8_t>(MessageType::Hello));
+    CHECK(largestPayload == pedal::kMaxPayloadSize);
+
+    REQUIRE(queue.Push(header, largest));
+    REQUIRE(queue.Push(header, largest));
+    CHECK_FALSE(queue.Push(header, std::span<const std::uint8_t>{}));  // full
+    queue.Clear();
+    CHECK(queue.Empty());
+}
+
+TEST_CASE("effect settings are normalized without being applied") {
+    LinkEffect effect;
+    const std::expected<std::string, pedal::JsonError> normalized =
+        effect.NormalizeSettings(R"({"gain":0.5,"unknown":1})");
+    REQUIRE(normalized.has_value());
+    CHECK(normalized->find(R"("schema":3)") != std::string::npos);
+    CHECK(normalized->find(R"("gain":0.5)") != std::string::npos);
+    CHECK(normalized->find("unknown") == std::string::npos);
+    CHECK(effect.SerializeSettings().value().find(R"("gain":1)") != std::string::npos);
+
+    const auto failed = pedal::SettingsCodec<LinkSettings>::Normalize(R"({"mode":"x"})");
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().section == pedal::kEffectSection);
+    CHECK(failed.error().line == 1);
+    CHECK(failed.error().offset > 0);
+}
+
+TEST_CASE("JSON error locations count lines and columns") {
+    LinkSettings settings;
+    const std::string_view text = "{\n  \"gain\": true\n}";
+    const glz::error_ctx error = glz::read_json(settings, text);
+    REQUIRE(error);
+    const pedal::JsonError location = pedal::MakeJsonError(error, text, "here");
+    CHECK(location.section == "here");
+    CHECK(location.line == 2);
+    CHECK(location.column == location.offset - 1);  // the line starts after "{\n"
+    CHECK_FALSE(location.reason.empty());
+
+    // An offset beyond the text is clamped to its end.
+    glz::error_ctx beyond = error;
+    beyond.count = text.size() + kExtra;
+    CHECK(pedal::MakeJsonError(beyond, text).offset == text.size());
+}

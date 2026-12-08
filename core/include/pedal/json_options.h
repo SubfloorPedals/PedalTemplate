@@ -32,4 +32,12 @@ namespace pedal {
 // need not be followed by a terminator, so Glaze must check the end itself.
 inline constexpr glz::opts kTolerantRead{.null_terminated = false, .error_on_unknown_keys = false};
 
+// Writing text the pedal did not compose (log bytes, over the USB link):
+// control characters without a short escape become \u00XX instead of raw
+// bytes, which no JSON reader accepts.
+struct EscapingWriteOptions : glz::opts {
+    bool escape_control_characters = true;
+};
+inline constexpr EscapingWriteOptions kEscapingWrite{};
+
 }  // namespace pedal

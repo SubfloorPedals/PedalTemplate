@@ -27,7 +27,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -51,6 +53,18 @@ public:
     // Reads up to maxSize bytes of the file.
     [[nodiscard]] std::expected<std::string, FRESULT> Read(std::string_view name,
                                                            std::size_t maxSize);
+
+    struct RangeRead {
+        std::uint64_t fileSize = 0;
+        std::size_t length = 0;  // bytes placed in the buffer
+    };
+
+    // Reads up to buffer.size() bytes from offset (log download). The file
+    // may be open for writing at the same time (FF_FS_LOCK is 0); its synced
+    // size counts.
+    [[nodiscard]] std::expected<RangeRead, FRESULT> ReadAt(std::string_view name,
+                                                           std::uint64_t offset,
+                                                           std::span<char> buffer);
 
     // Replaces the file's content: create or truncate, write, f_sync, close.
     FRESULT Replace(std::string_view name, std::string_view text);

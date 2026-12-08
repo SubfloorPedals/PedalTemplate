@@ -65,6 +65,31 @@ std::expected<std::string, FRESULT> CSettingsVolume::Read(std::string_view name,
     return text;
 }
 
+std::expected<CSettingsVolume::RangeRead, FRESULT> CSettingsVolume::ReadAt(std::string_view name,
+                                                                           std::uint64_t offset,
+                                                                           std::span<char> buffer) {
+    FIL file{};
+    const FRESULT opened = f_open(&file, Path(name).c_str(), FA_READ);
+    if (opened != FR_OK) {
+        return std::unexpected(opened);
+    }
+    RangeRead range{.fileSize = f_size(&file), .length = 0};
+    FRESULT result = FR_OK;
+    if (offset < range.fileSize) {
+        result = f_lseek(&file, static_cast<FSIZE_t>(offset));
+        UINT read = 0;
+        if (result == FR_OK) {
+            result = f_read(&file, buffer.data(), static_cast<UINT>(buffer.size()), &read);
+        }
+        range.length = read;
+    }
+    f_close(&file);
+    if (result != FR_OK) {
+        return std::unexpected(result);
+    }
+    return range;
+}
+
 FRESULT CSettingsVolume::Replace(std::string_view name, std::string_view text) {
     FIL file{};
     FRESULT result = f_open(&file, Path(name).c_str(), FA_CREATE_ALWAYS | FA_WRITE);

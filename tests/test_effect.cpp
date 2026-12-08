@@ -308,6 +308,8 @@ TEST_CASE("the registration carries the declarations and constructs the effect o
         pedal::MakeEffectRegistration<MigratingEffect>();
     static_assert(kRegistration.hardware == &MigratingEffect::kHardware);
     static_assert(kRegistration.deviceId.Value() == kTestDeviceId);
+    static_assert(kRegistration.name == pedal::kUnnamedEffect);
+    static_assert(kRegistration.version == pedal::kUnversionedEffect);
     REQUIRE(kRegistration.create != nullptr);
     pedal::EffectBase& first = kRegistration.create();
     pedal::EffectBase& second = kRegistration.create();

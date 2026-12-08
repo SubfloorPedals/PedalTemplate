@@ -35,6 +35,7 @@
 
 #pragma once
 
+#include <pedal/json_error.h>
 #include <pedal/json_options.h>
 #include <pedal/settings.h>
 
@@ -58,6 +59,9 @@ concept EffectSettings = std::default_initializable<T> && std::copyable<T> && re
     { T::schema } -> std::convertible_to<unsigned>;
 };
 
+// Section name in error locations.
+inline constexpr std::string_view kEffectSection = "effect";
+
 enum class SettingsCodecError : std::uint8_t {
     Malformed,      // not a JSON object, or a member of the wrong type
     Serialization,  // the settings could not be written
@@ -80,6 +84,25 @@ public:
             return std::unexpected{SettingsCodecError::Malformed};
         }
         return {};
+    }
+
+    // Validates an effect section from the host and returns it as the
+    // settings type writes it: missing keys with their defaults, unknown keys
+    // dropped, "schema" stamped. The error names the failing location.
+    [[nodiscard]] static std::expected<std::string, JsonError> Normalize(std::string_view json) {
+        TSettings settings{};
+        if (const glz::error_ctx error = glz::read<kTolerantRead>(settings, json)) {
+            return std::unexpected{MakeJsonError(error, json, kEffectSection)};
+        }
+        std::expected<std::string, SettingsCodecError> written = Write(settings);
+        if (!written) {
+            return std::unexpected{JsonError{.section = std::string{kEffectSection},
+                                             .offset = 0,
+                                             .line = 1,
+                                             .column = 1,
+                                             .reason = "serialization"}};
+        }
+        return std::move(*written);
     }
 
     // Writes settings as an effect section, with the "schema" key.

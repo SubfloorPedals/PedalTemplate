@@ -105,6 +105,14 @@ public:
     void Start(const StoredControlValues& stored, IControlPins& pins,
                std::chrono::milliseconds now) noexcept;
 
+    // Main loop, after Start: new values from the host (settings.put, later a
+    // preset), per control index. Encoders and toggle switches continue from
+    // them, potentiometers hold them until the knob moves (pickup rule), level
+    // switches keep following their contact. Sets no change bits: the caller
+    // records the values. Touches no decoder state of the interrupt; an
+    // encoder step in the same millisecond may be lost.
+    void Restore(const StoredControlValues& stored) noexcept;
+
     // Timer interrupt, every kPinSamplePeriod: switches and encoders.
     void SamplePins(IControlPins& pins, std::chrono::milliseconds now) noexcept;
 

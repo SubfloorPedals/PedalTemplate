@@ -96,5 +96,7 @@ TEST_CASE("passthrough declarations") {
     constexpr pedal::EffectRegistration kRegistration =
         pedal::MakeEffectRegistration<PassthroughEffect>();
     static_assert(kRegistration.hardware == &PassthroughEffect::kHardware);
+    static_assert(kRegistration.name == "passthrough");
+    static_assert(kRegistration.version == "1.0.0");
     CHECK(kRegistration.create().SettingsSchema() == PassthroughSettings::schema);
 }

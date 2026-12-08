@@ -69,6 +69,9 @@ public:
     // 16.5). False only when the timer cannot start.
     bool Start(const pedal::StoredControlValues& stored, std::chrono::milliseconds now);
 
+    // Main loop: values from the host (settings.put), per control index.
+    void Restore(const pedal::StoredControlValues& values) noexcept { m_Inputs.Restore(values); }
+
     // Main loop: the potentiometers, every pedal::kAdcSamplePeriod.
     void Poll(std::chrono::milliseconds now);
 

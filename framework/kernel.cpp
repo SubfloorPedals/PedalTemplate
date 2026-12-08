@@ -27,9 +27,11 @@
 #include <pedal/device_id.h>
 #include <pedal/effect_registration.h>
 #include <pedal/effect_settings.h>
+#include <pedal/log_file.h>
 #include <pedal/status_indication.h>
 
 #include <chrono>
+#include <string>
 #include <utility>
 
 using pedal::Capabilities;
@@ -46,6 +48,16 @@ constexpr unsigned kCodecI2cBus = 1;  // GPIO 2/3 on the Codec Zero
 constexpr std::chrono::milliseconds kDropoutReportInterval{1000};
 // Upper bound for the fade to bypass before a reboot (about 14 ms).
 constexpr std::chrono::milliseconds kBypassBeforeRebootTimeout{100};
+// A reboot the host requested waits for its reply: once the transmit queue
+// is empty, this long for the last USB transfer; at most the timeout when no
+// host reads.
+constexpr std::chrono::milliseconds kRebootReplyGrace{50};
+constexpr std::chrono::milliseconds kRebootReplyTimeout{500};
+
+std::unexpected<pedal::LinkError> LinkFailure(std::string message) {
+    return std::unexpected(pedal::LinkError{
+        .code = pedal::LinkErrorCode::Failed, .message = std::move(message), .location = {}});
+}
 
 const char* PowerOnModeName(pedal::BypassPowerOn mode) {
     switch (mode) {
@@ -79,7 +91,8 @@ CKernel::CKernel()
       m_BootState(m_SdCard),
       m_I2CMaster(kCodecI2cBus),
       m_Codec(&m_I2CMaster, &m_Timer),
-      m_Controls(&m_Interrupt, *pedal::kRegisteredEffect.hardware, m_ControlValues) {}
+      m_Controls(&m_Interrupt, *pedal::kRegisteredEffect.hardware, m_ControlValues),
+      m_UsbLink(&m_Interrupt, pedal::kRegisteredEffect.name) {}
 
 bool CKernel::Initialize() {
     if (!InitializeCircle()) {
@@ -113,7 +126,8 @@ bool CKernel::InitializeCircle() {
 
 TShutdownMode CKernel::Run() {
     const bool storage = m_Startup.capabilities.Has(Capability::Storage);
-    while (!m_RebootRequested) {
+    const bool usb = m_Startup.capabilities.Has(Capability::UsbLink);
+    for (;;) {
         const std::chrono::milliseconds now = Now();
         m_Watchdog.Service(now, m_Cores.AudioBlocks(), m_AudioRunning);
         if (m_AudioRunning) {
@@ -125,8 +139,15 @@ TShutdownMode CKernel::Run() {
             m_Settings.Poll(now);
             m_LogWriter.Poll(now);
         }
-        // To come: USB link, update session.
-        WaitForInterrupt();  // the 100 Hz timer tick wakes the loop at the latest
+        if (usb) {
+            m_UsbLink.Poll(*this, pedal::kRegisteredEffect.deviceId);
+        }
+        // To come: update session.
+        if (RebootDue(now)) {
+            break;
+        }
+        // USB interrupts wake the loop early; the 100 Hz timer tick at the latest.
+        WaitForInterrupt();
     }
     // The reset would drop the relay without the fade.
     BypassForReboot();
@@ -142,7 +163,21 @@ TShutdownMode CKernel::Run() {
 }
 
 void CKernel::RequestReboot() {
-    m_RebootRequested = true;
+    if (!m_RebootRequestedAt.has_value()) {
+        m_RebootRequestedAt = Now();
+        m_Logger.Write(kFrom, LogNotice, "reboot requested");
+    }
+}
+
+bool CKernel::RebootDue(std::chrono::milliseconds now) const {
+    if (!m_RebootRequestedAt.has_value()) {
+        return false;
+    }
+    if (!m_Startup.capabilities.Has(Capability::UsbLink)) {
+        return true;
+    }
+    const std::chrono::milliseconds waited = now - *m_RebootRequestedAt;
+    return (m_UsbLink.TxDrained() && waited >= kRebootReplyGrace) || waited >= kRebootReplyTimeout;
 }
 
 bool CKernel::StartStorage() {
@@ -359,6 +394,89 @@ void CKernel::BypassForReboot() {
     m_StatusLed.Set(false);
 }
 
+bool CKernel::StartUsbLink(Capabilities available) {
+    // The active slot for the device information; without a card it stays unknown.
+    if (available.Has(Capability::Storage)) {
+        if (const std::optional<pedal::SelectedBootState> state = m_BootState.Load()) {
+            m_ActiveSlot = state->state.active == pedal::Slot::A ? pedal::BootSlotName::A
+                                                                 : pedal::BootSlotName::B;
+        }
+    }
+    return m_UsbLink.Initialize();
+}
+
+pedal::DeviceInfo CKernel::GetDeviceInfo() {
+    const pedal::EffectRegistration& registration = pedal::kRegisteredEffect;
+    return pedal::DeviceInfo{
+        .deviceId = registration.deviceId,
+        .effectName = registration.name,
+        .effectVersion = registration.version,
+        .activeSlot = m_ActiveSlot,
+        .settingsSchema = m_pEffect != nullptr ? m_pEffect->SettingsSchema() : 0,
+    };
+}
+
+const pedal::SettingsPayload& CKernel::LiveSettings() {
+    return m_Settings.Payload();
+}
+
+const pedal::EffectBase* CKernel::Effect() {
+    return m_pEffect;
+}
+
+const pedal::ControlList& CKernel::Controls() {
+    return pedal::kRegisteredEffect.hardware->controls;
+}
+
+const pedal::ControlValues& CKernel::Values() {
+    return m_ControlValues;
+}
+
+std::expected<void, pedal::LinkError> CKernel::ApplySettings(pedal::SettingsPut put) {
+    if (m_pEffect == nullptr) {
+        return LinkFailure("no effect");
+    }
+    // The effect first: if it refuses, nothing changes.
+    if (const auto applied = m_pEffect->ApplySettings(put.effect); !applied) {
+        return LinkFailure(std::string{"effect settings: "} +
+                           pedal::SettingsCodecErrorName(applied.error()));
+    }
+    pedal::SettingsPayload& payload = m_Settings.Change();
+    payload.framework.bypass.powerOn = put.powerOn;
+    payload.framework.controls = std::move(put.controls);
+    payload.effect = glz::raw_json{std::move(put.effect)};
+    if (payload.framework.activePreset.has_value()) {
+        payload.framework.modified = true;
+    }
+    // The controls follow; potentiometers wait for pickup (design D14).
+    m_Controls.Restore(put.values);
+    m_Logger.Write(kFrom, LogNotice, "settings changed over USB");
+    return {};
+}
+
+std::expected<pedal::LogRead, pedal::LinkError> CKernel::ReadLog(pedal::LogFile file,
+                                                                 std::uint64_t offset,
+                                                                 std::span<char> buffer) {
+    if (!m_Startup.capabilities.Has(Capability::Storage)) {
+        return LinkFailure("no SD card storage");
+    }
+    const bool current = file == pedal::LogFile::Current;
+    // A download starts with what the RAM log holds so far.
+    if (current && offset == 0) {
+        m_LogWriter.Flush();
+    }
+    const auto read = m_SettingsVolume.ReadAt(
+        current ? pedal::kLogFileName : pedal::kPreviousLogFileName, offset, buffer);
+    if (!read) {
+        if (read.error() == FR_NO_FILE) {
+            return pedal::LogRead{};
+        }
+        return LinkFailure("log read failed (FatFs error " +
+                           std::to_string(static_cast<unsigned>(read.error())) + ")");
+    }
+    return pedal::LogRead{.fileSize = read->fileSize, .length = read->length};
+}
+
 void CKernel::SetRelayEnergized(bool energized) noexcept {
     m_Relay.SetEnergized(energized);
 }
@@ -411,15 +529,10 @@ StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
         case StartupStep::BypassRestore:
             RestoreBypass();
             return StepResult::Done;
-        case StartupStep::UsbLink:  // task group 18
-            return NotImplemented(step);
+        case StartupStep::UsbLink:
+            return StartUsbLink(available) ? StepResult::Done : StepResult::Failed;
     }
     return StepResult::Failed;  // not reached: every enumerator is handled above
-}
-
-StepResult CKernel::NotImplemented(StartupStep step) {
-    m_Logger.Write(kFrom, LogWarning, "startup: %s: not implemented yet", pedal::StepName(step));
-    return StepResult::Failed;
 }
 
 void CKernel::Completed(StartupStep step, StepOutcome outcome) {

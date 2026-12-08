@@ -202,18 +202,18 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 18. USB link
 
-- [ ] 18.1 Enable the CDC gadget with the pid.codes test VID/PID set in `Config.mk`
-- [ ] 18.2 Feed received bytes into the core streaming frame decoder on core 0
-- [ ] 18.3 Implement the request dispatcher with "unsupported" and malformed-frame errors
-- [ ] 18.4 Implement the device information request, including the device ID
-- [ ] 18.5 Check whether Circle's CDC gadget reports the host's DTR (`SET_CONTROL_LINE_STATE`); add the notification if it does not
-- [ ] 18.6 Send the `hello` frame (request id 0, device ID, protocol version) each time the host opens the port
-- [ ] 18.7 Implement settings get (current payload as JSON)
-- [ ] 18.8 Implement settings put: validate, apply live, schedule save; return error location on failure
-- [ ] 18.9 Implement the control description request
-- [ ] 18.10 Implement log download in chunks
-- [ ] 18.11 Implement the reboot request (flushes settings first)
-- [ ] 18.12 Write a Python host script in `tools/` that sends each request and prints responses, for bench testing
+- [x] 18.1 Enable the CDC gadget with the pid.codes test VID/PID set in `Config.mk` (as constants in `framework/usb/cdc_gadget.h` instead: circle-stdlib's configure regenerates `Config.mk`; see D11)
+- [x] 18.2 Feed received bytes into the core streaming frame decoder on core 0
+- [x] 18.3 Implement the request dispatcher with "unsupported" and malformed-frame errors
+- [x] 18.4 Implement the device information request, including the device ID
+- [x] 18.5 Check whether Circle's CDC gadget reports the host's DTR (`SET_CONTROL_LINE_STATE`); add the notification if it does not (it does not: `CPedalCdcGadget` adds it, see D11)
+- [x] 18.6 Send the `hello` frame (request id 0, device ID, protocol version) each time the host opens the port
+- [x] 18.7 Implement settings get (current payload as JSON)
+- [x] 18.8 Implement settings put: validate, apply live, schedule save; return error location on failure
+- [x] 18.9 Implement the control description request
+- [x] 18.10 Implement log download in chunks
+- [x] 18.11 Implement the reboot request (flushes settings first)
+- [x] 18.12 Write a Python host script in `tools/` that sends each request and prints responses, for bench testing
 
 ## 19. Presets
 

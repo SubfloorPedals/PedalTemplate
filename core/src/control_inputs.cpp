@@ -66,6 +66,26 @@ void ControlInputs::Start(const StoredControlValues& stored, IControlPins& pins,
     m_Changed.store(0, std::memory_order_relaxed);
 }
 
+void ControlInputs::Restore(const StoredControlValues& stored) noexcept {
+    std::size_t index = 0;
+    for (const Control& control : m_pControls->Items()) {
+        const float value = stored.at(index);
+        State& state = m_States.at(index);
+        if (std::holds_alternative<SwitchState>(state)) {
+            if (control.switchMode == SwitchMode::Toggle) {
+                m_pValues->Set(index, value >= kOnThreshold ? kOn : kOff);
+            }
+        } else if (std::holds_alternative<EncoderState>(state)) {
+            m_pValues->Set(index, SnapToRange(value, control.range));
+        } else if (auto* pot = std::get_if<PotControl>(&state); pot != nullptr) {
+            // The main loop owns the potentiometers: no race with the interrupt.
+            pot->Hold(value);
+            m_pValues->Set(index, pot->Value());
+        }
+        ++index;
+    }
+}
+
 void ControlInputs::SamplePins(IControlPins& pins, std::chrono::milliseconds now) noexcept {
     std::size_t index = 0;
     for (const Control& control : m_pControls->Items()) {

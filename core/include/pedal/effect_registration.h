@@ -50,14 +50,22 @@
 #include <concepts>
 #include <cstddef>
 #include <new>
+#include <string_view>
 #include <type_traits>
 
 namespace pedal {
 
+// Name and version reported to the companion app when the effect declares
+// none (usb-config-link spec, "Device information").
+inline constexpr std::string_view kUnnamedEffect = "effect";
+inline constexpr std::string_view kUnversionedEffect = "0.0.0";
+
 struct EffectRegistration {
-    const Hardware* hardware = nullptr;  // the effect's kHardware
-    DeviceId deviceId;                   // the effect's kDeviceId
-    EffectBase& (*create)() = nullptr;   // constructs the effect; call once
+    const Hardware* hardware = nullptr;             // the effect's kHardware
+    DeviceId deviceId;                              // the effect's kDeviceId
+    std::string_view name = kUnnamedEffect;         // the effect's kName, if declared
+    std::string_view version = kUnversionedEffect;  // the effect's kVersion, if declared
+    EffectBase& (*create)() = nullptr;              // constructs the effect; call once
 };
 
 extern const EffectRegistration kRegisteredEffect;
@@ -65,6 +73,16 @@ extern const EffectRegistration kRegisteredEffect;
 template <typename T>
 concept DeclaresHardware =
     requires { requires std::same_as<std::remove_cvref_t<decltype(T::kHardware)>, Hardware>; };
+
+// Optional: static constexpr std::string_view kName, kVersion.
+template <typename T>
+concept DeclaresName = requires {
+    { T::kName } -> std::convertible_to<std::string_view>;
+};
+template <typename T>
+concept DeclaresVersion = requires {
+    { T::kVersion } -> std::convertible_to<std::string_view>;
+};
 
 template <typename T>
 concept DeclaresDeviceId =
@@ -159,9 +177,18 @@ template <typename TEffect>
         constexpr HardwareCheck kCheck = ValidateHardware(TEffect::kHardware);
         ReportHardware<kCheck.error, kCheck.pin, kCheck.first.user, kCheck.first.index,
                        kCheck.second.user, kCheck.second.index>();
-        return EffectRegistration{.hardware = &TEffect::kHardware,
-                                  .deviceId = TEffect::kDeviceId,
-                                  .create = &CreateEffect<TEffect>};
+        EffectRegistration registration{.hardware = &TEffect::kHardware,
+                                        .deviceId = TEffect::kDeviceId,
+                                        .name = kUnnamedEffect,
+                                        .version = kUnversionedEffect,
+                                        .create = &CreateEffect<TEffect>};
+        if constexpr (DeclaresName<TEffect>) {
+            registration.name = TEffect::kName;
+        }
+        if constexpr (DeclaresVersion<TEffect>) {
+            registration.version = TEffect::kVersion;
+        }
+        return registration;
     } else {
         return EffectRegistration{};
     }

@@ -25,9 +25,10 @@
 //      pin of the registered effect, driven low.
 //   3. The main loop: watchdog, potentiometers and control changes, the
 //      footswitch and the bypass sequence, the status LED, settings writer,
-//      log writer, dropout reports, and later USB and the update session. It
-//      ends only for a reboot the framework requested, after the pedal faded
-//      to bypass and pending settings and log text are on the card.
+//      log writer, dropout reports, the USB link, and later the update
+//      session. It ends only for a reboot the framework requested, after the
+//      pedal faded to bypass and pending settings and log text are on the
+//      card.
 //
 // Pins: the PL011 UART on GPIO 14/15 (115200 baud) carries a copy of the log;
 // the Codec Zero takes I2C1 on GPIO 2/3 and I2S on GPIO 18 to 21; every other
@@ -47,12 +48,15 @@
 #include <pedal/bypass.h>
 #include <pedal/control_values.h>
 #include <pedal/effect.h>
+#include <pedal/link.h>
 #include <pedal/output_ramp.h>
 #include <pedal/startup.h>
 
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <optional>
+#include <span>
 
 #include "audio/audio_engine.h"
 #include "audio/da7212_controller.h"
@@ -67,11 +71,14 @@
 #include "storage/sd_card.h"
 #include "storage/settings_store.h"
 #include "storage/settings_volume.h"
+#include "usb/usb_link.h"
 #include "watchdog_service.h"
 
 enum TShutdownMode { ShutdownHalt, ShutdownReboot };
 
-class CKernel final : private pedal::IStartupSteps, private pedal::IBypassOutputs {
+class CKernel final : private pedal::IStartupSteps,
+                      private pedal::IBypassOutputs,
+                      private pedal::ILinkHost {
 public:
     CKernel();
     ~CKernel() = default;
@@ -89,8 +96,9 @@ public:
     TShutdownMode Run();
 
     // Ends the main loop for a reboot (update, host request), after the
-    // pending settings and log text have been written.
-    void RequestReboot();
+    // queued USB replies went out and the pending settings and log text have
+    // been written.
+    void RequestReboot() override;
 
 private:
     bool InitializeCircle();
@@ -106,6 +114,8 @@ private:
     void RestoreBypass();
     void PollBypass(std::chrono::milliseconds now);
     void BypassForReboot();
+    bool StartUsbLink(pedal::Capabilities available);
+    [[nodiscard]] bool RebootDue(std::chrono::milliseconds now) const;
 
     // pedal::IStartupSteps
     pedal::StepResult RunStep(pedal::StartupStep step, pedal::Capabilities available) override;
@@ -116,7 +126,16 @@ private:
     [[nodiscard]] bool SetCodecMuted(bool muted) noexcept override;
     void SetOutputRamp(bool up) noexcept override;
 
-    pedal::StepResult NotImplemented(pedal::StartupStep step);
+    // pedal::ILinkHost (USB requests, main loop)
+    [[nodiscard]] pedal::DeviceInfo GetDeviceInfo() override;
+    [[nodiscard]] const pedal::SettingsPayload& LiveSettings() override;
+    [[nodiscard]] const pedal::EffectBase* Effect() override;
+    [[nodiscard]] const pedal::ControlList& Controls() override;
+    [[nodiscard]] const pedal::ControlValues& Values() override;
+    [[nodiscard]] std::expected<void, pedal::LinkError> ApplySettings(
+        pedal::SettingsPut put) override;
+    [[nodiscard]] std::expected<pedal::LogRead, pedal::LinkError> ReadLog(
+        pedal::LogFile file, std::uint64_t offset, std::span<char> buffer) override;
     void LogSummary();
 
     // Order matters: each member may use the ones above it.
@@ -146,6 +165,8 @@ private:
     std::optional<pedal::RampedOutput> m_Output;  // the effect with the fade, at the audio start
     pedal::ControlValues m_ControlValues;         // written by the controls, read by the effect
     CControls m_Controls;                         // switches, encoders, potentiometers
+    CUsbLink m_UsbLink;                           // companion app (design D11)
+    pedal::BootSlotName m_ActiveSlot = pedal::BootSlotName::Unknown;  // for device info
 
     pedal::BypassController m_Bypass;  // relay, codec mute and fade (design D12)
     pedal::AudioActivity m_AudioActivity;
@@ -153,7 +174,7 @@ private:
 
     pedal::StartupReport m_Startup;
     bool m_AudioRunning = false;
-    bool m_RebootRequested = false;
+    std::optional<std::chrono::milliseconds> m_RebootRequestedAt;
     std::uint64_t m_ReportedDropouts = 0;
     std::chrono::milliseconds m_LastDropoutReport{0};
 };
