@@ -25,10 +25,10 @@
 //      pin of the registered effect, driven low.
 //   3. The main loop: watchdog, potentiometers and control changes, the
 //      footswitch and the bypass sequence, the status LED, settings writer,
-//      log writer, dropout reports, the USB link, and later the update
-//      session. It ends only for a reboot the framework requested, after the
-//      pedal faded to bypass and pending settings and log text are on the
-//      card.
+//      log writer, dropout reports, the USB link, the firmware update
+//      session and the trial confirmation of new firmware. It ends only for a
+//      reboot the framework requested, after the pedal faded to bypass and
+//      pending settings and log text are on the card.
 //
 // Pins: the PL011 UART on GPIO 14/15 (115200 baud) carries a copy of the log;
 // the Codec Zero takes I2C1 on GPIO 2/3 and I2S on GPIO 18 to 21; every other
@@ -51,6 +51,8 @@
 #include <pedal/link.h>
 #include <pedal/output_ramp.h>
 #include <pedal/startup.h>
+#include <pedal/trial_monitor.h>
+#include <pedal/update_session.h>
 
 #include <chrono>
 #include <cstdint>
@@ -71,6 +73,7 @@
 #include "storage/sd_card.h"
 #include "storage/settings_store.h"
 #include "storage/settings_volume.h"
+#include "storage/slot_writer.h"
 #include "usb/usb_link.h"
 #include "watchdog_service.h"
 
@@ -114,8 +117,13 @@ private:
     void RestoreBypass();
     void PollBypass(std::chrono::milliseconds now);
     void BypassForReboot();
-    bool StartUsbLink(pedal::Capabilities available);
+    void WaitForBypass();
+    bool StartUsbLink();
     [[nodiscard]] bool RebootDue(std::chrono::milliseconds now) const;
+    void ReadBootState();
+    void PollUpdate();
+    void PollTrial(std::chrono::milliseconds now);
+    void ConfirmTrial(std::chrono::milliseconds now);
 
     // pedal::IStartupSteps
     pedal::StepResult RunStep(pedal::StartupStep step, pedal::Capabilities available) override;
@@ -139,6 +147,14 @@ private:
     [[nodiscard]] std::expected<void, pedal::LinkError> SavePreset(pedal::Preset preset) override;
     [[nodiscard]] std::expected<void, pedal::LinkError> SelectPreset(std::uint32_t id) override;
     [[nodiscard]] std::expected<void, pedal::LinkError> DeletePreset(std::uint32_t id) override;
+    [[nodiscard]] std::expected<pedal::Slot, pedal::UpdateFailure> UpdateBegin(
+        const pedal::UpdateRequest& request) override;
+    [[nodiscard]] std::expected<std::uint32_t, pedal::UpdateFailure> UpdateChunk(
+        std::uint32_t offset, std::span<const std::uint8_t> data) override;
+    [[nodiscard]] std::expected<pedal::UpdateSwitched, pedal::UpdateFailure> UpdateCommit()
+        override;
+    [[nodiscard]] std::expected<void, pedal::UpdateFailure> UpdateAbort() override;
+    [[nodiscard]] pedal::UpdateStatusReport UpdateStatus() override;
     void LogSummary();
 
     // Order matters: each member may use the ones above it.
@@ -160,6 +176,7 @@ private:
     CSettingsStore m_Settings;
     CLogWriter m_LogWriter;
     CBootStateStore m_BootState;  // for the update session and trial confirmation
+    CSlotWriter m_SlotWriter;     // app.bin on the inactive slot, during an update
     CI2CMaster m_I2CMaster;       // I2C1, GPIO 2/3: the DA7212 (and later a display)
     CDA7212SoundController m_Codec;
     std::optional<CPedalSoundDevice> m_Sound;  // created at the audio-stream step
@@ -170,6 +187,10 @@ private:
     CControls m_Controls;                         // switches, encoders, potentiometers
     CUsbLink m_UsbLink;                           // companion app (design D11)
     pedal::BootSlotName m_ActiveSlot = pedal::BootSlotName::Unknown;  // for device info
+    bool m_OnTrial = false;       // the boot state's trial flag was set at startup
+    pedal::TrialMonitor m_Trial;  // confirms new firmware (design D5)
+    // The USB connection that began the running update (task 20.6).
+    std::optional<std::uint32_t> m_UpdateConnection;
 
     pedal::BypassController m_Bypass;  // relay, codec mute and fade (design D12)
     pedal::AudioActivity m_AudioActivity;

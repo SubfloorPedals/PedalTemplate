@@ -26,6 +26,41 @@
 
 namespace pedal {
 
+const char* UpdateErrorName(UpdateError error) noexcept {
+    switch (error) {
+        case UpdateError::AlreadyActive:
+            return "already_active";
+        case UpdateError::RebootPending:
+            return "reboot_pending";
+        case UpdateError::TrialPending:
+            return "trial_pending";
+        case UpdateError::InvalidSize:
+            return "invalid_size";
+        case UpdateError::NoSession:
+            return "no_session";
+        case UpdateError::UnexpectedOffset:
+            return "unexpected_offset";
+        case UpdateError::PastEnd:
+            return "past_end";
+        case UpdateError::Incomplete:
+            return "incomplete";
+        case UpdateError::Storage:
+            return "storage";
+        case UpdateError::VerifyFailed:
+            return "verify_failed";
+        case UpdateError::Unavailable:
+            return "unavailable";
+    }
+    return "?";
+}
+
+std::optional<UpdateProgress> UpdateSession::Progress() const noexcept {
+    if (m_state != State::Receiving) {
+        return std::nullopt;
+    }
+    return UpdateProgress{.slot = m_target, .received = m_received, .size = m_request.size};
+}
+
 std::expected<Slot, UpdateFailure> UpdateSession::Begin(const UpdateRequest& request,
                                                         std::chrono::milliseconds now) noexcept {
     if (m_state == State::Receiving) {

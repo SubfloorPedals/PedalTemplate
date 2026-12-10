@@ -54,6 +54,15 @@ struct SlotImage {
     friend constexpr bool operator==(const SlotImage&, const SlotImage&) = default;
 };
 
+// How the last trial ended, kept in the record so the firmware that runs
+// afterwards can report it (a confirmed and a rolled-back record look alike
+// otherwise: both are confirmed, with active and previous set).
+enum class TrialResult : std::uint8_t {
+    None = 0,        // no trial ended since the card was built (or a trial is pending)
+    Confirmed = 1,   // the new firmware confirmed itself
+    RolledBack = 2,  // attempts ran out; the bootloader made the previous slot active
+};
+
 struct BootState {
     std::uint32_t sequence = 0;  // set by PlanBootStateWrite
     Slot active = Slot::A;
@@ -61,6 +70,7 @@ struct BootState {
     bool trial = false;       // new firmware not yet confirmed
     std::uint8_t attemptsLeft = 0;
     std::array<SlotImage, 2> slots{};  // indexed by Slot
+    TrialResult lastTrial = TrialResult::None;
 
     [[nodiscard]] constexpr const SlotImage& Image(Slot slot) const {
         return slot == Slot::A ? std::get<0>(slots) : std::get<1>(slots);
@@ -184,12 +194,14 @@ enum class ImageCheck : std::uint8_t {
 }
 
 // After a verified update into the inactive slot: the new image becomes active
-// on trial, the old one becomes the rollback target. Without a boot state the
-// update goes to slot A and slot B's image is unknown.
+// on trial, the old one becomes the rollback target, lastTrial is None until
+// the trial ends. Without a boot state the update goes to slot A and slot B's
+// image is unknown.
 [[nodiscard]] BootState BuildUpdateSwitch(const std::optional<BootState>& current,
                                           const SlotImage& newImage) noexcept;
 
-// After the new firmware started successfully; nothing if no trial is pending.
+// After the new firmware started successfully (lastTrial Confirmed); nothing
+// if no trial is pending.
 [[nodiscard]] std::optional<BootState> BuildTrialConfirmed(const BootState& current) noexcept;
 
 }  // namespace pedal

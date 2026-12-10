@@ -27,6 +27,7 @@
 #include <pedal/device_id.h>
 #include <pedal/effect_registration.h>
 #include <pedal/effect_settings.h>
+#include <pedal/firmware_version.h>
 #include <pedal/log_file.h>
 #include <pedal/presets.h>
 #include <pedal/status_indication.h>
@@ -72,6 +73,38 @@ const char* PowerOnModeName(pedal::BypassPowerOn mode) {
     return "?";
 }
 
+// The update session holds a 4 KiB read-back buffer: static storage, since
+// CKernel lives on the stack. Constructed by CKernel's constructor.
+std::optional<pedal::UpdateSession> s_UpdateSession;
+
+pedal::UpdateSession& Session() {
+    return *s_UpdateSession;
+}
+
+char SlotLetter(pedal::Slot slot) {
+    return slot == pedal::Slot::A ? 'A' : 'B';
+}
+
+const char* UpdateOutcomeText(pedal::UpdateOutcome outcome) {
+    switch (outcome) {
+        case pedal::UpdateOutcome::None:
+            return "none";
+        case pedal::UpdateOutcome::Switched:
+            return "switched";
+        case pedal::UpdateOutcome::AbortedByHost:
+            return "aborted by the host";
+        case pedal::UpdateOutcome::LinkLost:
+            return "USB link lost";
+        case pedal::UpdateOutcome::TimedOut:
+            return "no data for 30 s";
+        case pedal::UpdateOutcome::VerifyFailed:
+            return "read-back SHA-256 mismatch";
+        case pedal::UpdateOutcome::StorageFailed:
+            return "SD card error";
+    }
+    return "?";
+}
+
 std::chrono::milliseconds Now() {
     // CTimer's clock runs at 1 MHz.
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -93,7 +126,9 @@ CKernel::CKernel()
       m_I2CMaster(kCodecI2cBus),
       m_Codec(&m_I2CMaster, &m_Timer),
       m_Controls(&m_Interrupt, *pedal::kRegisteredEffect.hardware, m_ControlValues),
-      m_UsbLink(&m_Interrupt, pedal::kRegisteredEffect.name) {}
+      m_UsbLink(&m_Interrupt, pedal::kRegisteredEffect.name) {
+    s_UpdateSession.emplace(m_SlotWriter, m_BootState, m_SdCard.Policy());
+}
 
 bool CKernel::Initialize() {
     if (!InitializeCircle()) {
@@ -128,9 +163,16 @@ bool CKernel::InitializeCircle() {
 TShutdownMode CKernel::Run() {
     const bool storage = m_Startup.capabilities.Has(Capability::Storage);
     const bool usb = m_Startup.capabilities.Has(Capability::UsbLink);
+    if (m_OnTrial) {
+        m_Trial.Start(Now());
+    }
     for (;;) {
         const std::chrono::milliseconds now = Now();
-        m_Watchdog.Service(now, m_Cores.AudioBlocks(), m_AudioRunning);
+        // A failed trial stops re-arming: the watchdog resets the pedal and
+        // the bootloader counts the attempt (design D5).
+        if (m_Trial.MayFeedWatchdog()) {
+            m_Watchdog.Service(now, m_Cores.AudioBlocks(), m_AudioRunning);
+        }
         if (m_AudioRunning) {
             ReportDropouts(now);
         }
@@ -143,7 +185,8 @@ TShutdownMode CKernel::Run() {
         if (usb) {
             m_UsbLink.Poll(*this, pedal::kRegisteredEffect.deviceId);
         }
-        // To come: update session.
+        PollUpdate();
+        PollTrial(now);
         if (RebootDue(now)) {
             break;
         }
@@ -187,7 +230,10 @@ bool CKernel::StartStorage() {
         return false;
     }
     // Checks the card layout; without a match nothing is ever written.
-    if (!m_SdCard.Initialize()) {
+    const bool settingsUsable = m_SdCard.Initialize();
+    // Also when partition 4 failed: the trial and updates need only partition 1.
+    ReadBootState();
+    if (!settingsUsable) {
         return false;
     }
     const FRESULT mounted = m_SettingsVolume.Mount();
@@ -237,6 +283,11 @@ void CKernel::SetUpEffect() {
     // Migrated sections are saved by the settings writer.
     if (report.PayloadChanged()) {
         m_Settings.Change() = std::move(payload);
+    }
+    // On trial, a newer schema must not reach the card before the firmware
+    // confirmed itself: a rollback would find settings it cannot read.
+    if (m_OnTrial && report.OlderSchemaLoaded()) {
+        m_Settings.HoldSaves(true);
     }
 }
 
@@ -384,26 +435,165 @@ void CKernel::PollBypass(std::chrono::milliseconds now) {
         now));
 }
 
-void CKernel::BypassForReboot() {
-    // Not saved: under "last state" the pedal comes back as the player left it.
-    m_Bypass.Request(false);
+void CKernel::WaitForBypass() {
     const std::chrono::milliseconds deadline = Now() + kBypassBeforeRebootTimeout;
     while (m_Bypass.Phase() != pedal::BypassPhase::Bypassed && Now() < deadline) {
         static_cast<void>(m_Bypass.Poll(Now(), *this));
     }
+}
+
+void CKernel::BypassForReboot() {
+    // Not saved: under "last state" the pedal comes back as the player left it.
+    m_Bypass.Request(false);
+    WaitForBypass();
     m_Relay.SetEnergized(false);
     m_StatusLed.Set(false);
 }
 
-bool CKernel::StartUsbLink(Capabilities available) {
+bool CKernel::StartUsbLink() {
+    return m_UsbLink.Initialize();
+}
+
+void CKernel::ReadBootState() {
+    if (!m_SdCard.Usable(pedal::Partition::Boot)) {
+        return;
+    }
+    const std::optional<pedal::SelectedBootState> current = m_BootState.Load();
+    if (!current) {
+        m_Logger.Write(kFrom, LogWarning, "no valid boot state on partition 1");
+        return;
+    }
+    const pedal::BootState& state = current->state;
     // The active slot for the device information; without a card it stays unknown.
-    if (available.Has(Capability::Storage)) {
-        if (const std::optional<pedal::SelectedBootState> state = m_BootState.Load()) {
-            m_ActiveSlot = state->state.active == pedal::Slot::A ? pedal::BootSlotName::A
-                                                                 : pedal::BootSlotName::B;
+    m_ActiveSlot = state.active == pedal::Slot::A ? pedal::BootSlotName::A : pedal::BootSlotName::B;
+    if (state.trial) {
+        // New firmware may write its confirmation, never the rollback target.
+        m_SdCard.Policy().EnterTrial();
+        m_OnTrial = true;
+        m_Logger.Write(kFrom, LogNotice, "slot %c on trial (%u boot attempts left)",
+                       SlotLetter(state.active), static_cast<unsigned>(state.attemptsLeft));
+    } else if (state.lastTrial == pedal::TrialResult::RolledBack) {
+        m_Logger.Write(kFrom, LogWarning, "the last update was rolled back: slot %c is active",
+                       SlotLetter(state.active));
+    }
+}
+
+void CKernel::PollUpdate() {
+    pedal::UpdateSession& session = Session();
+    if (session.Active()) {
+        if (m_UsbLink.Connection() != m_UpdateConnection) {
+            session.OnLinkLost();
+        } else {
+            static_cast<void>(session.Poll(Now()));
         }
     }
-    return m_UsbLink.Initialize();
+    // Ended without a switch (abort, link loss, timeout, card or verify
+    // error): the previous bypass state returns (task 20.3).
+    if (m_Bypass.Updating() && !session.Active() && !session.RebootPending()) {
+        m_Bypass.EndUpdate();
+        m_UpdateConnection.reset();
+        m_Logger.Write(kFrom, LogWarning, "update ended: %s; boot state unchanged",
+                       UpdateOutcomeText(session.LastOutcome()));
+    }
+}
+
+void CKernel::PollTrial(std::chrono::milliseconds now) {
+    // Healthy: core 1 completes blocks and the codec has no fault.
+    switch (m_Trial.Poll(now, !m_Bypass.AudioFault())) {
+        case pedal::TrialEvent::None:
+            return;
+        case pedal::TrialEvent::Failed:
+            m_Logger.Write(kFrom, LogError,
+                           "trial failed: %s; not confirming, the watchdog resets the pedal",
+                           pedal::TrialFaultName(m_Trial.Fault()));
+            if (m_Startup.capabilities.Has(Capability::Storage)) {
+                m_LogWriter.Flush();
+            }
+            return;
+        case pedal::TrialEvent::Confirm:
+            ConfirmTrial(now);
+            return;
+    }
+}
+
+void CKernel::ConfirmTrial(std::chrono::milliseconds now) {
+    const std::optional<pedal::SelectedBootState> current = m_BootState.Load();
+    const std::optional<pedal::BootState> confirmed =
+        current ? pedal::BuildTrialConfirmed(current->state) : std::nullopt;
+    if (confirmed) {
+        if (!m_BootState.Write(pedal::PlanBootStateWrite(current, *confirmed))) {
+            m_Logger.Write(kFrom, LogError, "trial confirmation not written, retrying");
+            m_Trial.ConfirmFailed(now);
+            return;
+        }
+        m_Logger.Write(kFrom, LogNotice, "trial confirmed: slot %c stays active",
+                       SlotLetter(confirmed->active));
+    } else {
+        m_Logger.Write(kFrom, LogWarning, "trial no longer pending in the boot state");
+    }
+    m_Trial.Confirmed();
+    m_SdCard.Policy().EnterNormal();
+    m_Settings.HoldSaves(false);
+}
+
+std::expected<pedal::Slot, pedal::UpdateFailure> CKernel::UpdateBegin(
+    const pedal::UpdateRequest& request) {
+    if (!m_SdCard.Usable(pedal::Partition::Boot)) {
+        return std::unexpected(
+            pedal::UpdateFailure{.error = pedal::UpdateError::Unavailable, .nextOffset = 0});
+    }
+    const std::expected<pedal::Slot, pedal::UpdateFailure> slot = Session().Begin(request, Now());
+    if (!slot) {
+        m_Logger.Write(kFrom, LogWarning, "update.begin rejected: %s",
+                       pedal::UpdateErrorName(slot.error().error));
+        return slot;
+    }
+    m_UpdateConnection = m_UsbLink.Connection();
+    // The relay drops before the first chunk is written (task 20.3).
+    m_Bypass.BeginUpdate();
+    WaitForBypass();
+    m_Logger.Write(kFrom, LogNotice, "update: writing slot %c, %u bytes, version %s",
+                   SlotLetter(*slot), static_cast<unsigned>(request.size),
+                   pedal::FormatVersion(request.version).c_str());
+    return slot;
+}
+
+std::expected<std::uint32_t, pedal::UpdateFailure> CKernel::UpdateChunk(
+    std::uint32_t offset, std::span<const std::uint8_t> data) {
+    return Session().Chunk(offset, data, Now());
+}
+
+std::expected<pedal::UpdateSwitched, pedal::UpdateFailure> CKernel::UpdateCommit() {
+    const std::expected<pedal::UpdateSwitched, pedal::UpdateFailure> switched =
+        Session().Commit(Now());
+    if (!switched) {
+        m_Logger.Write(kFrom, LogError, "update.commit failed: %s",
+                       pedal::UpdateErrorName(switched.error().error));
+        return switched;
+    }
+    m_SlotWriter.Release();
+    m_Logger.Write(kFrom, LogNotice,
+                   "update: slot %c verified (CRC32 %08x), boot state switched; rebooting",
+                   SlotLetter(switched->slot), static_cast<unsigned>(switched->image.crc32));
+    // After the response went out; the pedal stays in bypass until then.
+    RequestReboot();
+    return switched;
+}
+
+std::expected<void, pedal::UpdateFailure> CKernel::UpdateAbort() {
+    return Session().Abort();
+}
+
+pedal::UpdateStatusReport CKernel::UpdateStatus() {
+    pedal::UpdateStatusReport report{.bootState = std::nullopt,
+                                     .lastSession = Session().LastOutcome(),
+                                     .session = Session().Progress()};
+    if (m_SdCard.Usable(pedal::Partition::Boot)) {
+        if (const std::optional<pedal::SelectedBootState> current = m_BootState.Load()) {
+            report.bootState = current->state;
+        }
+    }
+    return report;
 }
 
 pedal::DeviceInfo CKernel::GetDeviceInfo() {
@@ -573,7 +763,7 @@ StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
             RestoreBypass();
             return StepResult::Done;
         case StartupStep::UsbLink:
-            return StartUsbLink(available) ? StepResult::Done : StepResult::Failed;
+            return StartUsbLink() ? StepResult::Done : StepResult::Failed;
     }
     return StepResult::Failed;  // not reached: every enumerator is handled above
 }

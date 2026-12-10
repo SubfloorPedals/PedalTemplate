@@ -230,16 +230,16 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 20. Firmware update and trial confirmation
 
-- [ ] 20.1 Implement `ISlotWriter` on FatFs for the inactive slot (switch policy to `Update`, open `app.bin` for write)
-- [ ] 20.2 Connect update begin, chunk, commit and abort messages to the core state machine
-- [ ] 20.3 Force bypass on begin and restore the previous state on abort or failure
-- [ ] 20.4 Implement read-back SHA-256 and CRC32 computation after `f_sync`
-- [ ] 20.5 Write the update switch record through the boot-state store and report success
-- [ ] 20.6 Implement link-loss and 30 s inactivity abort
-- [ ] 20.7 Implement trial confirmation: enter `Trial` policy at startup when the boot state's trial flag is set; after startup plus 10 s fault-free audio, write the confirmed record and return policy to `Normal`
-- [ ] 20.8 Suppress settings saves under a newer effect schema while a trial is pending
-- [ ] 20.9 Implement the update status request (active slot, slot versions, trial pending, last result)
-- [ ] 20.10 Extend the Python host script with an `update` command that streams an image and reboots
+- [x] 20.1 Implement `ISlotWriter` on FatFs for the inactive slot (switch policy to `Update`, open `app.bin` for write) (`framework/storage/slot_writer.h`: mounts the slot only for the session; the policy switch stays in `UpdateSession::Begin`)
+- [x] 20.2 Connect update begin, chunk, commit and abort messages to the core state machine (types 0x50 to 0x54; `update.chunk` is binary; errors carry `reason` and, while the session continues, `next_offset`)
+- [x] 20.3 Force bypass on begin and restore the previous state on abort or failure (the reply to begin waits up to 100 ms for the relay to drop)
+- [x] 20.4 Implement read-back SHA-256 and CRC32 computation after `f_sync` (in `UpdateSession::Commit` since task group 8; `CSlotWriter::ReadBack` reads sequentially through one handle)
+- [x] 20.5 Write the update switch record through the boot-state store and report success (the pedal reboots by itself after the commit reply)
+- [x] 20.6 Implement link-loss and 30 s inactivity abort (DTR drop or a new port opening; an unplugged cable shows only at the next bus reset, so the 30 s timeout covers it)
+- [x] 20.7 Implement trial confirmation: enter `Trial` policy at startup when the boot state's trial flag is set; after startup plus 10 s fault-free audio, write the confirmed record and return policy to `Normal` (`core/include/pedal/trial_monitor.h`; a fault, or no audio within 5 s, stops re-arming the watchdog)
+- [x] 20.8 Suppress settings saves under a newer effect schema while a trial is pending (held while any section was migrated: `EffectSettingsReport::OlderSchemaLoaded`, `CSettingsStore::HoldSaves`)
+- [x] 20.9 Implement the update status request (active slot, slot versions, trial pending, last result) (the boot-state record's former reserved byte 40 holds `last_trial`, so a rollback can be reported)
+- [x] 20.10 Extend the Python host script with an `update` command that streams an image and reboots (`update IMAGE VERSION`, resumes at `next_offset`, waits for the trial; `update-status`, `update-abort`)
 
 ## 21. Display support
 

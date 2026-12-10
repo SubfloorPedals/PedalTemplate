@@ -19,6 +19,7 @@
  */
 
 #include <pedal/control_settings.h>
+#include <pedal/firmware_version.h>
 #include <pedal/json_options.h>
 #include <pedal/link.h>
 
@@ -26,6 +27,7 @@
 #include <glaze/json/write.hpp>
 
 #include <algorithm>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -57,6 +59,59 @@ struct Error {
     std::string_view error;
     std::string message;
     std::optional<JsonError> location;
+    std::optional<std::string_view> reason;    // update.* errors
+    std::optional<std::uint32_t> next_offset;  // update.* errors, session continues
+};
+
+struct UpdateBeginRequest {
+    std::uint32_t size = 0;
+    std::string sha256;
+    std::string version;
+};
+
+struct UpdateBegun {
+    std::string_view slot;
+    std::size_t max_chunk = 0;
+};
+
+struct UpdateChunked {
+    std::uint32_t next_offset = 0;
+};
+
+struct UpdateCommitted {
+    std::string_view slot;
+    std::uint32_t size = 0;
+    std::string crc32;
+    std::string version;
+    bool reboot = true;
+};
+
+struct SlotStatus {
+    std::uint32_t size = 0;
+    std::string crc32;
+    std::string version;
+};
+
+// Keys "A" and "B", as the slots are named everywhere else.
+struct SlotsStatus {
+    SlotStatus A;  // NOLINT(readability-identifier-naming)
+    SlotStatus B;  // NOLINT(readability-identifier-naming)
+};
+
+struct SessionStatus {
+    std::string_view slot;
+    std::uint32_t received = 0;
+    std::uint32_t size = 0;
+};
+
+struct UpdateStatus {
+    std::optional<std::string_view> active_slot;
+    std::optional<std::string_view> previous_slot;
+    bool trial_pending = false;
+    std::optional<unsigned> attempts_left;  // while a trial is pending
+    std::string_view last_result;
+    std::optional<SlotsStatus> slots;
+    std::optional<SessionStatus> session;
 };
 
 struct SettingsSections {
@@ -137,7 +192,8 @@ template <typename T>
     if (glz::write<kEscapingWrite>(value, json)) {
         return std::unexpected{LinkError{.code = LinkErrorCode::Failed,
                                          .message = "the response could not be written",
-                                         .location = {}}};
+                                         .location = {},
+                                         .update = {}}};
     }
     return json;
 }
@@ -232,7 +288,8 @@ template <typename T>
     if (const glz::error_ctx error = glz::read<kTolerantRead>(value, json)) {
         return std::unexpected{LinkError{.code = LinkErrorCode::Malformed,
                                          .message = std::string{request} + ": not readable",
-                                         .location = MakeJsonError(error, json, kRequestSection)}};
+                                         .location = MakeJsonError(error, json, kRequestSection),
+                                         .update = {}}};
     }
     return value;
 }
@@ -249,7 +306,8 @@ template <typename T>
     } else if (request.file != kCurrentLog) {
         return std::unexpected{LinkError{.code = LinkErrorCode::Invalid,
                                          .message = R"(log.get: "file" is "current" or "previous")",
-                                         .location = {}}};
+                                         .location = {},
+                                         .update = {}}};
     }
     std::array<char, kLogChunkSize> buffer{};
     const std::expected<LogRead, LinkError> read = host.ReadLog(file, request.offset, buffer);
@@ -266,7 +324,8 @@ template <typename T>
 [[nodiscard]] LinkError MissingId(std::string_view request) {
     return LinkError{.code = LinkErrorCode::Invalid,
                      .message = std::string{request} + R"(: "id" is missing)",
-                     .location = {}};
+                     .location = {},
+                     .update = {}};
 }
 
 [[nodiscard]] std::expected<std::uint32_t, LinkError> ReadPresetId(std::string_view json,
@@ -338,8 +397,10 @@ template <typename TAction>
                                                                        ILinkHost& host) {
     const EffectBase* effect = host.Effect();
     if (effect == nullptr) {
-        return std::unexpected{LinkError{
-            .code = LinkErrorCode::Failed, .message = "no effect to validate", .location = {}}};
+        return std::unexpected{LinkError{.code = LinkErrorCode::Failed,
+                                         .message = "no effect to validate",
+                                         .location = {},
+                                         .update = {}}};
     }
     std::expected<SettingsPut, LinkError> put = ParseSettingsPut(json, *effect, host.Controls());
     if (!put) {
@@ -349,6 +410,128 @@ template <typename TAction>
         return std::unexpected{std::move(applied.error())};
     }
     return std::string{kEmptyObject};
+}
+
+// --- update.* -----------------------------------------------------------------
+
+constexpr std::size_t kSha256HexDigits = 2 * Sha256::kDigestSize;
+constexpr unsigned kHexDigitBits = 4;
+constexpr int kDecimalDigits = 10;
+constexpr std::size_t kHex32Length = 10;  // "0x" and 8 digits
+constexpr unsigned kBitsPerByte = 8;
+
+[[nodiscard]] std::string_view SlotLetter(Slot slot) noexcept {
+    return slot == Slot::A ? "A" : "B";
+}
+
+// "0x" and 8 lowercase hex digits.
+[[nodiscard]] std::string Hex32(std::uint32_t value) {
+    constexpr std::string_view kDigits = "0123456789abcdef";
+    constexpr std::uint32_t kDigitMask = 0xF;
+    std::string text(kHex32Length, '0');
+    text.at(1) = 'x';
+    for (std::size_t index = kHex32Length; index > 2; --index) {
+        text.at(index - 1) = kDigits.at(value & kDigitMask);
+        value >>= kHexDigitBits;
+    }
+    return text;
+}
+
+[[nodiscard]] std::optional<std::uint8_t> HexDigit(char digit) noexcept {
+    if (digit >= '0' && digit <= '9') {
+        return static_cast<std::uint8_t>(digit - '0');
+    }
+    if (digit >= 'a' && digit <= 'f') {
+        return static_cast<std::uint8_t>(digit - 'a' + kDecimalDigits);
+    }
+    if (digit >= 'A' && digit <= 'F') {
+        return static_cast<std::uint8_t>(digit - 'A' + kDecimalDigits);
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<Sha256::Digest> ParseSha256(std::string_view hex) noexcept {
+    if (hex.size() != kSha256HexDigits) {
+        return std::nullopt;
+    }
+    Sha256::Digest digest{};
+    for (std::size_t index = 0; index < digest.size(); ++index) {
+        const std::optional<std::uint8_t> high = HexDigit(hex.at(2 * index));
+        const std::optional<std::uint8_t> low = HexDigit(hex.at((2 * index) + 1));
+        if (!high || !low) {
+            return std::nullopt;
+        }
+        digest.at(index) = static_cast<std::uint8_t>((*high << kHexDigitBits) | *low);
+    }
+    return digest;
+}
+
+[[nodiscard]] LinkError InvalidRequest(std::string message) {
+    return LinkError{.code = LinkErrorCode::Invalid,
+                     .message = std::move(message),
+                     .location = {},
+                     .update = {}};
+}
+
+[[nodiscard]] std::expected<std::string, LinkError> UpdateBeginReply(std::string_view json,
+                                                                     ILinkHost& host) {
+    const std::expected<UpdateRequest, LinkError> request = ParseUpdateBegin(json);
+    if (!request) {
+        return std::unexpected{request.error()};
+    }
+    const std::expected<Slot, UpdateFailure> slot = host.UpdateBegin(*request);
+    if (!slot) {
+        return std::unexpected{UpdateLinkError(slot.error())};
+    }
+    return WriteJson(
+        link_json::UpdateBegun{.slot = SlotLetter(*slot), .max_chunk = kMaxUpdateChunkData});
+}
+
+[[nodiscard]] std::expected<std::string, LinkError> UpdateChunkReply(std::string_view body,
+                                                                     ILinkHost& host) {
+    const std::span<const std::uint8_t> bytes = AsBytes(body);
+    if (bytes.size() < kUpdateChunkHeaderSize) {
+        return std::unexpected{LinkError{.code = LinkErrorCode::Malformed,
+                                         .message = "update.chunk: no offset",
+                                         .location = {},
+                                         .update = {}}};
+    }
+    // Little endian: the last byte is the most significant one.
+    const std::span<const std::uint8_t> header = bytes.first(kUpdateChunkHeaderSize);
+    std::uint32_t offset = 0;
+    for (const std::uint8_t byte : std::views::reverse(header)) {
+        offset = (offset << kBitsPerByte) | byte;
+    }
+    const std::expected<std::uint32_t, UpdateFailure> next =
+        host.UpdateChunk(offset, bytes.subspan(kUpdateChunkHeaderSize));
+    if (!next) {
+        return std::unexpected{UpdateLinkError(next.error())};
+    }
+    return WriteJson(link_json::UpdateChunked{.next_offset = *next});
+}
+
+[[nodiscard]] std::expected<std::string, LinkError> UpdateCommitReply(ILinkHost& host) {
+    const std::expected<UpdateSwitched, UpdateFailure> switched = host.UpdateCommit();
+    if (!switched) {
+        return std::unexpected{UpdateLinkError(switched.error())};
+    }
+    return WriteJson(link_json::UpdateCommitted{.slot = SlotLetter(switched->slot),
+                                                .size = switched->image.size,
+                                                .crc32 = Hex32(switched->image.crc32),
+                                                .version = FormatVersion(switched->image.version),
+                                                .reboot = true});
+}
+
+[[nodiscard]] std::expected<std::string, LinkError> UpdateAbortReply(ILinkHost& host) {
+    if (const std::expected<void, UpdateFailure> aborted = host.UpdateAbort(); !aborted) {
+        return std::unexpected{UpdateLinkError(aborted.error())};
+    }
+    return std::string{kEmptyObject};
+}
+
+[[nodiscard]] link_json::SlotStatus DescribeSlot(const SlotImage& image) {
+    return link_json::SlotStatus{
+        .size = image.size, .crc32 = Hex32(image.crc32), .version = FormatVersion(image.version)};
 }
 
 [[nodiscard]] std::expected<std::string, LinkError> Handle(MessageType type, std::string_view body,
@@ -379,17 +562,24 @@ template <typename TAction>
         case MessageType::PresetsDelete:
             return PresetAction(body, "presets.delete",
                                 [&host](std::uint32_t id) { return host.DeletePreset(id); });
+        case MessageType::UpdateBegin:
+            return UpdateBeginReply(body, host);
+        case MessageType::UpdateChunk:
+            return UpdateChunkReply(body, host);
+        case MessageType::UpdateCommit:
+            return UpdateCommitReply(host);
+        case MessageType::UpdateAbort:
+            return UpdateAbortReply(host);
+        case MessageType::UpdateStatus:
+            return UpdateStatusJson(host.UpdateStatus());
         case MessageType::None:
         case MessageType::Hello:
-        case MessageType::UpdateBegin:
-        case MessageType::UpdateChunk:
-        case MessageType::UpdateFinish:
-        case MessageType::UpdateAbort:
-        case MessageType::UpdateStatus:
             break;
     }
-    return std::unexpected{LinkError{
-        .code = LinkErrorCode::Unsupported, .message = "unsupported request type", .location = {}}};
+    return std::unexpected{LinkError{.code = LinkErrorCode::Unsupported,
+                                     .message = "unsupported request type",
+                                     .location = {},
+                                     .update = {}}};
 }
 
 [[nodiscard]] LinkReply ErrorReply(std::uint8_t type, std::uint16_t requestId,
@@ -416,6 +606,8 @@ std::string_view LinkErrorName(LinkErrorCode code) noexcept {
             return "failed";
         case LinkErrorCode::NotFound:
             return "not_found";
+        case LinkErrorCode::Conflict:
+            return "conflict";
     }
     return "failed";
 }
@@ -436,7 +628,93 @@ LinkError PresetLinkError(PresetError error) {
         case PresetError::Serialization:
             break;
     }
-    return LinkError{.code = code, .message = PresetErrorName(error), .location = {}};
+    return LinkError{.code = code, .message = PresetErrorName(error), .location = {}, .update = {}};
+}
+
+LinkError UpdateLinkError(const UpdateFailure& failure) {
+    LinkErrorCode code = LinkErrorCode::Failed;
+    switch (failure.error) {
+        case UpdateError::InvalidSize:
+        case UpdateError::UnexpectedOffset:
+        case UpdateError::PastEnd:
+        case UpdateError::Incomplete:
+            code = LinkErrorCode::Invalid;
+            break;
+        case UpdateError::AlreadyActive:
+        case UpdateError::RebootPending:
+        case UpdateError::TrialPending:
+        case UpdateError::NoSession:
+            code = LinkErrorCode::Conflict;
+            break;
+        case UpdateError::Storage:
+        case UpdateError::VerifyFailed:
+        case UpdateError::Unavailable:
+            break;
+    }
+    return LinkError{.code = code,
+                     .message = std::string{"update: "} + UpdateErrorName(failure.error),
+                     .location = {},
+                     .update = failure};
+}
+
+UpdateResult LastUpdateResult(const UpdateStatusReport& report) noexcept {
+    switch (report.lastSession) {
+        case UpdateOutcome::None:
+            break;
+        case UpdateOutcome::Switched:
+            return UpdateResult::Switched;
+        case UpdateOutcome::AbortedByHost:
+            return UpdateResult::Aborted;
+        case UpdateOutcome::LinkLost:
+            return UpdateResult::LinkLost;
+        case UpdateOutcome::TimedOut:
+            return UpdateResult::TimedOut;
+        case UpdateOutcome::VerifyFailed:
+            return UpdateResult::VerifyFailed;
+        case UpdateOutcome::StorageFailed:
+            return UpdateResult::StorageFailed;
+    }
+    if (!report.bootState) {
+        return UpdateResult::None;
+    }
+    if (report.bootState->trial) {
+        return UpdateResult::Trial;
+    }
+    switch (report.bootState->lastTrial) {
+        case TrialResult::None:
+            break;
+        case TrialResult::Confirmed:
+            return UpdateResult::Confirmed;
+        case TrialResult::RolledBack:
+            return UpdateResult::RolledBack;
+    }
+    return UpdateResult::None;
+}
+
+std::string_view UpdateResultName(UpdateResult result) noexcept {
+    switch (result) {
+        case UpdateResult::None:
+            return "none";
+        case UpdateResult::Trial:
+            return "trial";
+        case UpdateResult::Confirmed:
+            return "confirmed";
+        case UpdateResult::RolledBack:
+            return "rolled_back";
+        case UpdateResult::Switched:
+            return "switched";
+        case UpdateResult::Aborted:
+            return "aborted";
+        case UpdateResult::LinkLost:
+            return "link_lost";
+        case UpdateResult::TimedOut:
+            return "timed_out";
+        case UpdateResult::VerifyFailed:
+            return "verify_failed";
+        case UpdateResult::StorageFailed:
+            return "storage_failed";
+    }
+    return "none";
 }
 
 std::string HelloJson(DeviceId id) {
@@ -457,10 +735,18 @@ LinkReply HelloMessage(DeviceId id) {
 
 std::string ErrorJson(const LinkError& error) {
     std::string json;
-    if (glz::write<kEscapingWrite>(link_json::Error{.error = LinkErrorName(error.code),
-                                                    .message = error.message,
-                                                    .location = error.location},
-                                   json)) {
+    link_json::Error reply{.error = LinkErrorName(error.code),
+                           .message = error.message,
+                           .location = error.location,
+                           .reason = std::nullopt,
+                           .next_offset = std::nullopt};
+    if (error.update) {
+        reply.reason = UpdateErrorName(error.update->error);
+        if (SessionContinues(error.update->error)) {
+            reply.next_offset = error.update->nextOffset;
+        }
+    }
+    if (glz::write<kEscapingWrite>(reply, json)) {
         return R"({"error":"failed","message":"error response not written"})";
     }
     return json;
@@ -473,13 +759,15 @@ std::expected<SettingsPut, LinkError> ParseSettingsPut(std::string_view json,
     if (const glz::error_ctx error = glz::read<kTolerantRead>(request, json)) {
         return std::unexpected{LinkError{.code = LinkErrorCode::Invalid,
                                          .message = "settings.put: not readable",
-                                         .location = MakeJsonError(error, json, kSettingsSection)}};
+                                         .location = MakeJsonError(error, json, kSettingsSection),
+                                         .update = {}}};
     }
     std::expected<std::string, JsonError> normalized = effect.NormalizeSettings(request.effect.str);
     if (!normalized) {
         return std::unexpected{LinkError{.code = LinkErrorCode::Invalid,
                                          .message = "settings.put: effect settings not readable",
-                                         .location = std::move(normalized.error())}};
+                                         .location = std::move(normalized.error()),
+                                         .update = {}}};
     }
     SettingsPut put;
     put.powerOn = request.framework.bypass.powerOn;
@@ -503,8 +791,10 @@ std::expected<Preset, LinkError> ParsePresetSave(std::string_view json, ILinkHos
     }
     const EffectBase* effect = host.Effect();
     if (effect == nullptr) {
-        return std::unexpected{LinkError{
-            .code = LinkErrorCode::Failed, .message = "no effect to validate", .location = {}}};
+        return std::unexpected{LinkError{.code = LinkErrorCode::Failed,
+                                         .message = "no effect to validate",
+                                         .location = {},
+                                         .update = {}}};
     }
     std::expected<SettingsPut, LinkError> settings =
         ParseSettingsPut(request->settings->str, *effect, host.Controls());
@@ -517,6 +807,51 @@ std::expected<Preset, LinkError> ParsePresetSave(std::string_view json, ILinkHos
                   .effect = glz::raw_json{std::move(settings->effect)}};
 }
 
+std::expected<UpdateRequest, LinkError> ParseUpdateBegin(std::string_view json) {
+    const std::expected<link_json::UpdateBeginRequest, LinkError> request =
+        ReadRequest<link_json::UpdateBeginRequest>(json, "update.begin");
+    if (!request) {
+        return std::unexpected{request.error()};
+    }
+    const std::optional<Sha256::Digest> sha256 = ParseSha256(request->sha256);
+    if (!sha256) {
+        return std::unexpected{InvalidRequest("update.begin: sha256 must be 64 hex digits")};
+    }
+    const std::optional<std::uint32_t> version = ParseVersion(request->version);
+    if (!version) {
+        return std::unexpected{InvalidRequest(
+            "update.begin: version must be major.minor.patch (255.255.65535 at most)")};
+    }
+    return UpdateRequest{.size = request->size, .sha256 = *sha256, .version = *version};
+}
+
+std::expected<std::string, LinkError> UpdateStatusJson(const UpdateStatusReport& report) {
+    link_json::UpdateStatus status{.active_slot = std::nullopt,
+                                   .previous_slot = std::nullopt,
+                                   .trial_pending = false,
+                                   .attempts_left = std::nullopt,
+                                   .last_result = UpdateResultName(LastUpdateResult(report)),
+                                   .slots = std::nullopt,
+                                   .session = std::nullopt};
+    if (report.bootState) {
+        const BootState& state = *report.bootState;
+        status.active_slot = SlotLetter(state.active);
+        status.previous_slot = SlotLetter(state.previous);
+        status.trial_pending = state.trial;
+        if (state.trial) {
+            status.attempts_left = state.attemptsLeft;
+        }
+        status.slots = link_json::SlotsStatus{.A = DescribeSlot(state.Image(Slot::A)),
+                                              .B = DescribeSlot(state.Image(Slot::B))};
+    }
+    if (report.session) {
+        status.session = link_json::SessionStatus{.slot = SlotLetter(report.session->slot),
+                                                  .received = report.session->received,
+                                                  .size = report.session->size};
+    }
+    return WriteJson(status);
+}
+
 LinkReply DispatchFrame(const FrameResult& frame, ILinkHost& host) {
     if (!frame) {
         const FrameFailure& failure = frame.error();
@@ -526,14 +861,16 @@ LinkReply DispatchFrame(const FrameResult& frame, ILinkHost& host) {
             LinkError{.code = failure.error == FrameError::TooLarge ? LinkErrorCode::TooLarge
                                                                     : LinkErrorCode::Malformed,
                       .message = std::string{FrameErrorText(failure.error)},
-                      .location = {}});
+                      .location = {},
+                      .update = {}});
     }
     const FrameHeader& header = frame->header;
     if (header.flags != 0 || header.requestId == kUnsolicitedRequestId) {
         return ErrorReply(header.type, header.requestId,
                           LinkError{.code = LinkErrorCode::Malformed,
                                     .message = "a request has no flags and a request id above 0",
-                                    .location = {}});
+                                    .location = {},
+                                    .update = {}});
     }
     const std::string body(frame->payload.begin(), frame->payload.end());
     std::expected<std::string, LinkError> result =
@@ -541,7 +878,8 @@ LinkReply DispatchFrame(const FrameResult& frame, ILinkHost& host) {
     if (result && result->size() > kMaxPayloadSize) {
         result = std::unexpected{LinkError{.code = LinkErrorCode::TooLarge,
                                            .message = "the response exceeds one frame",
-                                           .location = {}}};
+                                           .location = {},
+                                           .update = {}}};
     }
     if (!result) {
         return ErrorReply(header.type, header.requestId, result.error());

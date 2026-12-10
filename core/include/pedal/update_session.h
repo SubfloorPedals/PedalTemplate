@@ -138,7 +138,17 @@ enum class UpdateError : std::uint8_t {
     Incomplete,        // commit before all bytes arrived: resume at nextOffset
     Storage,           // reading or writing the card failed; the session ended
     VerifyFailed,      // read-back SHA-256 differs; the session ended
+    Unavailable,       // no usable SD card (framework, before a session starts)
 };
+
+// snake_case, for the link's error "reason" and the log.
+[[nodiscard]] const char* UpdateErrorName(UpdateError error) noexcept;
+
+// The session keeps running after this error: the host may resume at nextOffset.
+[[nodiscard]] constexpr bool SessionContinues(UpdateError error) noexcept {
+    return error == UpdateError::AlreadyActive || error == UpdateError::UnexpectedOffset ||
+           error == UpdateError::PastEnd || error == UpdateError::Incomplete;
+}
 
 struct UpdateFailure {
     UpdateError error = UpdateError::NoSession;
@@ -150,8 +160,8 @@ struct UpdateSwitched {
     SlotImage image;
 };
 
-// How the last session ended, for status reporting. A rollback is detected
-// by the framework at startup, not here.
+// How the last session since startup ended, for status reporting. How the
+// last trial ended is in the boot state (BootState::lastTrial).
 enum class UpdateOutcome : std::uint8_t {
     None,           // no session ended since startup
     Switched,       // boot state switched, reboot pending
@@ -160,6 +170,13 @@ enum class UpdateOutcome : std::uint8_t {
     TimedOut,       // no activity for kUpdateInactivityTimeout
     VerifyFailed,   // read-back SHA-256 mismatch
     StorageFailed,  // the card failed during the session
+};
+
+// A running session, for status reporting.
+struct UpdateProgress {
+    Slot slot = Slot::A;  // being written
+    std::uint32_t received = 0;
+    std::uint32_t size = 0;
 };
 
 class UpdateSession {
@@ -202,6 +219,8 @@ public:
     [[nodiscard]] bool Active() const noexcept { return m_state == State::Receiving; }
     [[nodiscard]] bool RebootPending() const noexcept { return m_state == State::Switched; }
     [[nodiscard]] UpdateOutcome LastOutcome() const noexcept { return m_lastOutcome; }
+    // While a session runs.
+    [[nodiscard]] std::optional<UpdateProgress> Progress() const noexcept;
 
 private:
     enum class State : std::uint8_t { Idle, Receiving, Switched };

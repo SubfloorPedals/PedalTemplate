@@ -54,6 +54,12 @@ struct EffectSettingsReport {
 
     // A section was migrated: the payload should be saved.
     [[nodiscard]] bool PayloadChanged() const noexcept;
+
+    // A section was written with an older schema than the effect's: saving
+    // would put the newer schema on the card. Firmware on trial holds its
+    // saves back then, so a rollback still finds settings the previous
+    // firmware can read (design D5, task 20.8).
+    [[nodiscard]] bool OlderSchemaLoaded() const noexcept { return !migrations.empty(); }
 };
 
 [[nodiscard]] EffectSettingsReport HandOverEffectSettings(EffectBase& effect,

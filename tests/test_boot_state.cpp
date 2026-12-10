@@ -52,12 +52,14 @@ constexpr std::size_t kOffsetActive = 12;
 constexpr std::size_t kOffsetPrevious = 13;
 constexpr std::size_t kOffsetTrial = 14;
 constexpr std::size_t kOffsetSizeB = 20;
-constexpr std::size_t kOffsetReserved = 40;
+constexpr std::size_t kOffsetLastTrial = 40;
+constexpr std::size_t kOffsetReserved = 41;
 constexpr std::size_t kCrcOffset = 60;
 constexpr unsigned kBitsPerByte = 8;
-constexpr std::uint8_t kErasedByte = 0xFF;   // erased flash
-constexpr std::uint8_t kInvalidSlot = 0xFF;  // neither A (0) nor B (1)
-constexpr std::uint8_t kInvalidFlag = 2;     // trial is 0 or 1
+constexpr std::uint8_t kErasedByte = 0xFF;       // erased flash
+constexpr std::uint8_t kInvalidSlot = 0xFF;      // neither A (0) nor B (1)
+constexpr std::uint8_t kInvalidFlag = 2;         // trial is 0 or 1
+constexpr std::uint8_t kInvalidTrialResult = 3;  // lastTrial is 0, 1 or 2
 constexpr std::uint32_t kSizeA = 0x0012'3456;
 constexpr std::uint32_t kCrcA = 0xCAFE'BABE;
 constexpr std::uint32_t kVersionA = 0x0001'0200;  // 1.2.0
@@ -74,6 +76,7 @@ BootState ConfirmedOnA(std::uint32_t sequence = 7) {
         .attemptsLeft = 0,
         .slots = {SlotImage{.size = kSizeA, .crc32 = kCrcA, .version = kVersionA},
                   SlotImage{.size = kSizeB, .crc32 = kCrcB, .version = kVersionB}},
+        .lastTrial = pedal::TrialResult::Confirmed,
     };
 }
 
@@ -115,7 +118,10 @@ pedal::DecodeResult Invalid() {
 // --- 4.1 encoding and decoding ----------------------------------------------
 
 TEST_CASE("boot-state record round-trips every field") {
-    for (const BootState& state : {ConfirmedOnA(), TrialOnB(3), TrialOnB(0, 0xFFFF'FFFF)}) {
+    BootState rolledBack = ConfirmedOnA();
+    rolledBack.lastTrial = pedal::TrialResult::RolledBack;
+    for (const BootState& state :
+         {ConfirmedOnA(), TrialOnB(3), TrialOnB(0, 0xFFFF'FFFF), rolledBack}) {
         const BootStateRecord record = EncodeBootState(state);
         const auto decoded = DecodeBootState(record);
         REQUIRE(decoded.has_value());
@@ -144,6 +150,7 @@ TEST_CASE("boot-state record has the documented little-endian layout") {
     CHECK(ReadLe32(record, 28) == kCrcB);
     CHECK(ReadLe32(record, 32) == kVersionA);
     CHECK(ReadLe32(record, 36) == kVersionB);
+    CHECK(record.at(kOffsetLastTrial) == 1);  // confirmed (from ConfirmedOnA)
     for (std::size_t offset = kOffsetReserved; offset < kCrcOffset; ++offset) {
         CHECK(record.at(offset) == 0);  // reserved
     }
@@ -198,6 +205,21 @@ TEST_CASE("boot-state record with a correct CRC but out-of-range fields is rejec
         Reseal(record);
         CHECK(DecodeBootState(record).error() == DecodeError::BadField);
     }
+    SUBCASE("last trial result") {
+        BootStateRecord record = EncodeBootState(ConfirmedOnA());
+        record.at(kOffsetLastTrial) = kInvalidTrialResult;
+        Reseal(record);
+        CHECK(DecodeBootState(record).error() == DecodeError::BadField);
+    }
+}
+
+TEST_CASE("a record written before byte 40 held the trial result reads as none") {
+    BootStateRecord record = EncodeBootState(ConfirmedOnA());
+    record.at(kOffsetLastTrial) = 0;  // reserved, written as zero
+    Reseal(record);
+    const auto decoded = DecodeBootState(record);
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->lastTrial == pedal::TrialResult::None);
 }
 
 TEST_CASE("an erased or zeroed sector is not a boot state") {
@@ -348,6 +370,7 @@ TEST_CASE("boot decision for an exhausted trial rolls back to the previous slot"
     CHECK_FALSE(decision.recordToWrite->trial);
     CHECK(decision.recordToWrite->attemptsLeft == 0);
     CHECK(decision.recordToWrite->slots == TrialOnB(0).slots);  // images unchanged
+    CHECK(decision.recordToWrite->lastTrial == pedal::TrialResult::RolledBack);
 }
 
 TEST_CASE("boot decision without a boot state tries A then B with any image") {
@@ -380,6 +403,7 @@ TEST_CASE("update switch record activates the inactive slot on trial") {
     CHECK(next.attemptsLeft == pedal::kTrialAttempts);
     CHECK(next.slots.at(1) == image);
     CHECK(next.slots.at(0) == ConfirmedOnA().slots.at(0));  // old slot untouched
+    CHECK(next.lastTrial == pedal::TrialResult::None);      // until the trial ends
 }
 
 TEST_CASE("update switch record without a boot state writes slot A") {
@@ -416,6 +440,7 @@ TEST_CASE("trial confirmed record clears the trial and keeps everything else") {
     CHECK(confirmed->active == Slot::B);
     CHECK(confirmed->previous == Slot::A);
     CHECK(confirmed->slots == TrialOnB(2).slots);
+    CHECK(confirmed->lastTrial == pedal::TrialResult::Confirmed);
 }
 
 TEST_CASE("trial confirmed record is not needed when no trial is pending") {

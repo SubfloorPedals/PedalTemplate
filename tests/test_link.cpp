@@ -26,6 +26,8 @@
 #include <glaze/json/read.hpp>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -53,6 +55,52 @@ struct ErrorReply {
     std::string error;
     std::string message;
     std::optional<pedal::JsonError> location;
+    std::optional<std::string> reason;
+    std::optional<std::uint32_t> next_offset;
+};
+
+struct UpdateBegunReply {
+    std::string slot;
+    std::size_t max_chunk = 0;
+};
+
+struct UpdateChunkedReply {
+    std::uint32_t next_offset = 0;
+};
+
+struct UpdateCommittedReply {
+    std::string slot;
+    std::uint32_t size = 0;
+    std::string crc32;
+    std::string version;
+    bool reboot = false;
+};
+
+struct SlotStatusReply {
+    std::uint32_t size = 0;
+    std::string crc32;
+    std::string version;
+};
+
+struct SlotsStatusReply {
+    SlotStatusReply A;  // NOLINT(readability-identifier-naming)
+    SlotStatusReply B;  // NOLINT(readability-identifier-naming)
+};
+
+struct SessionStatusReply {
+    std::string slot;
+    std::uint32_t received = 0;
+    std::uint32_t size = 0;
+};
+
+struct UpdateStatusReply {
+    std::optional<std::string> active_slot;
+    std::optional<std::string> previous_slot;
+    bool trial_pending = false;
+    std::optional<unsigned> attempts_left;
+    std::string last_result;
+    std::optional<SlotsStatusReply> slots;
+    std::optional<SessionStatusReply> session;
 };
 
 struct EffectReply {
@@ -153,6 +201,43 @@ public:
                  const pedal::ControlValues& /*controls*/) noexcept override {}
 };
 
+// app.bin in memory, for the update requests.
+class MemorySlot final : public pedal::ISlotWriter {
+public:
+    pedal::StorageResult Open(pedal::Slot slot) override {
+        opened = slot;
+        file.clear();
+        return {};
+    }
+    pedal::StorageResult Write(std::span<const std::uint8_t> data) override {
+        file.insert(file.end(), data.begin(), data.end());
+        return {};
+    }
+    pedal::StorageResult Close() override { return {}; }
+    std::expected<std::size_t, pedal::StorageError> ReadBack(
+        std::uint32_t offset, std::span<std::uint8_t> buffer) override {
+        const std::size_t count = std::min(buffer.size(), file.size() - offset);
+        std::copy_n(file.begin() + offset, count, buffer.begin());
+        return count;
+    }
+    void Discard() override {}
+
+    std::optional<pedal::Slot> opened;
+    std::vector<std::uint8_t> file;
+};
+
+// Both boot-state copies in memory.
+class MemoryBootState final : public pedal::IBootStateStore {
+public:
+    std::optional<pedal::SelectedBootState> Load() override { return current; }
+    pedal::StorageResult Write(const pedal::BootStateWrite& write) override {
+        current = pedal::SelectedBootState{.state = write.state, .copy = write.target};
+        return {};
+    }
+
+    std::optional<pedal::SelectedBootState> current;
+};
+
 class FakeHost final : public pedal::ILinkHost {
 public:
     pedal::DeviceInfo GetDeviceInfo() override { return info; }
@@ -209,6 +294,30 @@ public:
         return {};
     }
 
+    // As the kernel does it, without bypass, card checks and log.
+    std::expected<pedal::Slot, pedal::UpdateFailure> UpdateBegin(
+        const pedal::UpdateRequest& request) override {
+        return session.Begin(request, now);
+    }
+    std::expected<std::uint32_t, pedal::UpdateFailure> UpdateChunk(
+        std::uint32_t offset, std::span<const std::uint8_t> data) override {
+        return session.Chunk(offset, data, now);
+    }
+    std::expected<pedal::UpdateSwitched, pedal::UpdateFailure> UpdateCommit() override {
+        auto switched = session.Commit(now);
+        if (switched) {
+            RequestReboot();
+        }
+        return switched;
+    }
+    std::expected<void, pedal::UpdateFailure> UpdateAbort() override { return session.Abort(); }
+    pedal::UpdateStatusReport UpdateStatus() override {
+        return pedal::UpdateStatusReport{
+            .bootState = bootState.current ? std::optional{bootState.current->state} : std::nullopt,
+            .lastSession = session.LastOutcome(),
+            .session = session.Progress()};
+    }
+
     pedal::DeviceInfo info{.deviceId = pedal::DeviceId{.vendor = 0x1234, .deviceType = 2},
                            .effectName = "test",
                            .effectVersion = "2.1.0",
@@ -226,6 +335,11 @@ public:
     int reboots = 0;
     pedal::SettingsLimits limits;
     std::optional<pedal::PresetSelection> selected;
+    MemorySlot slot;
+    MemoryBootState bootState;
+    pedal::WritePolicy policy;
+    pedal::UpdateSession session{slot, bootState, policy};
+    std::chrono::milliseconds now{0};
 };
 
 LinkReply Send(FakeHost& host, std::uint8_t type, std::string_view body,
@@ -290,12 +404,10 @@ TEST_CASE("info reports device, framework, effect and slot") {
     CHECK(info.active_slot == std::optional<std::string>{"A"});
 }
 
-TEST_CASE("unknown and reserved request types are unsupported") {
+TEST_CASE("unknown request types and pedal-only messages are unsupported") {
     FakeHost host;
-    for (const std::uint8_t type :
-         {kUnknownType, static_cast<std::uint8_t>(MessageType::UpdateStatus),
-          static_cast<std::uint8_t>(MessageType::UpdateBegin),
-          static_cast<std::uint8_t>(MessageType::Hello)}) {
+    for (const std::uint8_t type : {kUnknownType, static_cast<std::uint8_t>(MessageType::None),
+                                    static_cast<std::uint8_t>(MessageType::Hello)}) {
         const LinkReply reply = Send(host, type, "{}");
         CHECK(IsError(reply));
         CHECK(reply.header.type == type);
@@ -352,8 +464,9 @@ TEST_CASE("error names") {
     CHECK(pedal::LinkErrorName(LinkErrorCode::TooLarge) == "too_large");
     CHECK(pedal::LinkErrorName(LinkErrorCode::Failed) == "failed");
     CHECK(pedal::LinkErrorName(LinkErrorCode::NotFound) == "not_found");
-    CHECK(pedal::ErrorJson(
-              LinkError{.code = LinkErrorCode::Failed, .message = "x", .location = {}}) ==
+    CHECK(pedal::LinkErrorName(LinkErrorCode::Conflict) == "conflict");
+    CHECK(pedal::ErrorJson(LinkError{
+              .code = LinkErrorCode::Failed, .message = "x", .location = {}, .update = {}}) ==
           R"({"error":"failed","message":"x"})");
 }
 
@@ -439,8 +552,8 @@ TEST_CASE("settings.put validates, normalizes and hands the settings over") {
     }
 
     SUBCASE("the host's refusal is passed on") {
-        host.applyError =
-            LinkError{.code = LinkErrorCode::Failed, .message = "no storage", .location = {}};
+        host.applyError = LinkError{
+            .code = LinkErrorCode::Failed, .message = "no storage", .location = {}, .update = {}};
         const auto error =
             Parse<link_test::ErrorReply>(Send(host, MessageType::SettingsPut, "{}").payload);
         CHECK(error.error == "failed");
@@ -527,8 +640,8 @@ TEST_CASE("log.get returns a chunk of the log file") {
     }
 
     SUBCASE("a read failure is passed on") {
-        host.logError =
-            LinkError{.code = LinkErrorCode::Failed, .message = "no card", .location = {}};
+        host.logError = LinkError{
+            .code = LinkErrorCode::Failed, .message = "no card", .location = {}, .update = {}};
         const auto error = Parse<link_test::ErrorReply>(Send(host, MessageType::LogGet).payload);
         CHECK(error.error == "failed");
         CHECK(error.message == "no card");
@@ -788,4 +901,322 @@ TEST_CASE("presets.select and presets.delete") {
     CHECK(f.host.payload.framework.controls.at("depth") == kSongADepth);  // live state kept
     CHECK(f.Error(MessageType::PresetsDelete, R"({"id":7})").error == "not_found");
     CHECK(f.Error(MessageType::PresetsDelete, "[").error == "malformed");
+}
+
+// --- update.* (task group 20) --------------------------------------------------
+
+namespace {
+
+constexpr std::size_t kImageSize = 10000;
+constexpr std::uint8_t kImageSeed = 7;
+constexpr unsigned kImageStep = 31;  // a byte pattern without long runs
+constexpr unsigned kByteMask = 0xFF;
+constexpr std::uint32_t kBadOffset = 3;
+constexpr std::uint32_t kOldSize = 0x2000;
+constexpr std::uint32_t kOldCrc = 0xCAFE'F00D;
+constexpr std::uint32_t kOldVersion = 0x0100'0002;  // 1.0.2
+constexpr std::uint32_t kBootSequence = 4;
+constexpr std::size_t kHalf = kImageSize / 2;
+constexpr std::uint8_t kAttemptsLeft = 2;
+
+std::vector<std::uint8_t> MakeImage() {
+    std::vector<std::uint8_t> image(kImageSize);
+    std::uint8_t value = kImageSeed;
+    for (std::uint8_t& byte : image) {
+        byte = value;
+        value = static_cast<std::uint8_t>((value * kImageStep) + 1U);
+    }
+    return image;
+}
+
+std::string HexDigest(const pedal::Sha256::Digest& digest) {
+    constexpr std::string_view kDigits = "0123456789abcdef";
+    constexpr unsigned kNibble = 4;
+    constexpr unsigned kLowMask = 0xF;
+    std::string hex;
+    for (const std::uint8_t byte : digest) {
+        hex += kDigits.at(byte >> kNibble);
+        hex += kDigits.at(byte & kLowMask);
+    }
+    return hex;
+}
+
+std::string BeginBody(const std::vector<std::uint8_t>& image, std::string_view version = "1.2.3") {
+    return R"({"size":)" + std::to_string(image.size()) + R"(,"sha256":")" +
+           HexDigest(pedal::ComputeSha256(image)) + R"(","version":")" + std::string{version} +
+           R"("})";
+}
+
+// offset u32 LE, then the data.
+std::string ChunkBody(std::uint32_t offset, std::span<const std::uint8_t> data) {
+    constexpr unsigned kBitsPerByte = 8;
+    std::string body;
+    for (std::size_t index = 0; index < pedal::kUpdateChunkHeaderSize; ++index) {
+        body += static_cast<char>((offset >> (kBitsPerByte * index)) & kByteMask);
+    }
+    body.append(data.begin(), data.end());
+    return body;
+}
+
+pedal::BootState ConfirmedOnA() {
+    pedal::BootState state{};
+    state.sequence = kBootSequence;
+    state.active = pedal::Slot::A;
+    state.previous = pedal::Slot::B;
+    state.Image(pedal::Slot::A) = {.size = kOldSize, .crc32 = kOldCrc, .version = kOldVersion};
+    state.Image(pedal::Slot::B) = state.Image(pedal::Slot::A);
+    return state;
+}
+
+struct UpdateFixture {
+    UpdateFixture() {
+        host.bootState.current =
+            pedal::SelectedBootState{.state = ConfirmedOnA(), .copy = pedal::BootStateCopy::First};
+    }
+
+    link_test::ErrorReply Error(MessageType type, std::string_view body = "{}") {
+        const LinkReply reply = Send(host, type, body);
+        REQUIRE(IsError(reply));
+        return Parse<link_test::ErrorReply>(reply.payload);
+    }
+
+    std::vector<std::uint8_t> image = MakeImage();
+    FakeHost host;
+};
+
+}  // namespace
+
+TEST_CASE("update: begin, chunks and commit switch the boot state to the new slot") {
+    UpdateFixture f;
+    const LinkReply begun = Send(f.host, MessageType::UpdateBegin, BeginBody(f.image));
+    REQUIRE(IsSuccess(begun, MessageType::UpdateBegin));
+    const auto begin = Parse<link_test::UpdateBegunReply>(begun.payload);
+    CHECK(begin.slot == "B");
+    CHECK(begin.max_chunk == pedal::kMaxPayloadSize - pedal::kUpdateChunkHeaderSize);
+
+    const std::span<const std::uint8_t> bytes{f.image};
+    for (const auto& [offset, part] :
+         {std::pair{std::size_t{0}, bytes.first(kHalf)}, std::pair{kHalf, bytes.subspan(kHalf)}}) {
+        const LinkReply reply = Send(f.host, MessageType::UpdateChunk,
+                                     ChunkBody(static_cast<std::uint32_t>(offset), part));
+        REQUIRE(IsSuccess(reply, MessageType::UpdateChunk));
+        CHECK(Parse<link_test::UpdateChunkedReply>(reply.payload).next_offset ==
+              offset + part.size());
+    }
+
+    auto status =
+        Parse<link_test::UpdateStatusReply>(Send(f.host, MessageType::UpdateStatus).payload);
+    REQUIRE(status.session.has_value());
+    CHECK(status.session->slot == "B");
+    CHECK(status.session->received == kImageSize);
+    CHECK(status.session->size == kImageSize);
+
+    const LinkReply committed = Send(f.host, MessageType::UpdateCommit);
+    REQUIRE(IsSuccess(committed, MessageType::UpdateCommit));
+    const auto commit = Parse<link_test::UpdateCommittedReply>(committed.payload);
+    CHECK(commit.slot == "B");
+    CHECK(commit.size == kImageSize);
+    CHECK(commit.crc32.size() == std::string_view{"0x12345678"}.size());
+    CHECK(commit.crc32.starts_with("0x"));
+    CHECK(commit.version == "1.2.3");
+    CHECK(commit.reboot);
+    CHECK(f.host.reboots == 1);
+    CHECK(f.host.slot.file == f.image);
+    CHECK(f.host.slot.opened == pedal::Slot::B);
+
+    status = Parse<link_test::UpdateStatusReply>(Send(f.host, MessageType::UpdateStatus).payload);
+    CHECK(status.active_slot == std::optional<std::string>{"B"});
+    CHECK(status.previous_slot == std::optional<std::string>{"A"});
+    CHECK(status.trial_pending);
+    CHECK(status.attempts_left == std::optional<unsigned>{pedal::kTrialAttempts});
+    CHECK(status.last_result == "switched");
+    REQUIRE(status.slots.has_value());
+    CHECK(status.slots->B.size == kImageSize);
+    CHECK(status.slots->B.crc32 == commit.crc32);
+    CHECK(status.slots->B.version == "1.2.3");
+    CHECK(status.slots->A.version == "1.0.2");
+    CHECK(status.slots->A.crc32 == "0xcafef00d");
+    CHECK_FALSE(status.session.has_value());
+
+    // After the switch only a reboot is left.
+    const auto again = f.Error(MessageType::UpdateBegin, BeginBody(f.image));
+    CHECK(again.error == "conflict");
+    CHECK(again.reason == std::optional<std::string>{"reboot_pending"});
+    CHECK_FALSE(again.next_offset.has_value());
+}
+
+TEST_CASE("update.begin validates its request") {
+    UpdateFixture f;
+    SUBCASE("not JSON") {
+        CHECK(f.Error(MessageType::UpdateBegin, "size=3").error == "malformed");
+    }
+    SUBCASE("sha256 not 64 hex digits") {
+        std::string body = BeginBody(f.image);
+        body.replace(body.find("sha256\":\"") + std::string_view{"sha256\":\""}.size(), 1, "g");
+        CHECK(f.Error(MessageType::UpdateBegin, body).error == "invalid");
+        CHECK(f.Error(MessageType::UpdateBegin, R"({"size":4,"sha256":"00","version":"1.0.0"})")
+                  .error == "invalid");
+    }
+    SUBCASE("upper-case hex is accepted") {
+        std::string digest = HexDigest(pedal::ComputeSha256(f.image));
+        std::ranges::transform(digest, digest.begin(), [](char c) {
+            return c >= 'a' && c <= 'f' ? static_cast<char>(c - 'a' + 'A') : c;
+        });
+        const std::string body = R"({"size":)" + std::to_string(f.image.size()) + R"(,"sha256":")" +
+                                 digest + R"(","version":"1.2.3"})";
+        CHECK(IsSuccess(Send(f.host, MessageType::UpdateBegin, body), MessageType::UpdateBegin));
+    }
+    SUBCASE("version") {
+        for (const std::string_view version :
+             {"", "1.2", "1.2.3.4", "256.0.0", "1.-2.3", "x.y.z"}) {
+            CAPTURE(version);
+            const auto error = f.Error(MessageType::UpdateBegin, BeginBody(f.image, version));
+            CHECK(error.error == "invalid");
+            CHECK_FALSE(error.reason.has_value());
+        }
+    }
+    SUBCASE("size") {
+        const auto error =
+            f.Error(MessageType::UpdateBegin,
+                    R"({"size":0,"sha256":")" + std::string(64, '0') + R"(","version":"1.0.0"})");
+        CHECK(error.error == "invalid");
+        CHECK(error.reason == std::optional<std::string>{"invalid_size"});
+    }
+    SUBCASE("a second begin while a session runs names the offset to resume at") {
+        REQUIRE(IsSuccess(Send(f.host, MessageType::UpdateBegin, BeginBody(f.image)),
+                          MessageType::UpdateBegin));
+        REQUIRE(IsSuccess(
+            Send(f.host, MessageType::UpdateChunk, ChunkBody(0, std::span{f.image}.first(kHalf))),
+            MessageType::UpdateChunk));
+        const auto error = f.Error(MessageType::UpdateBegin, BeginBody(f.image));
+        CHECK(error.error == "conflict");
+        CHECK(error.reason == std::optional<std::string>{"already_active"});
+        CHECK(error.next_offset == std::optional<std::uint32_t>{kHalf});
+    }
+    SUBCASE("not while this firmware is on trial") {
+        f.host.bootState.current->state.trial = true;
+        const auto error = f.Error(MessageType::UpdateBegin, BeginBody(f.image));
+        CHECK(error.error == "conflict");
+        CHECK(error.reason == std::optional<std::string>{"trial_pending"});
+    }
+}
+
+TEST_CASE("update chunks, commit and abort report errors the host can act on") {
+    UpdateFixture f;
+    SUBCASE("without a session") {
+        for (const MessageType type : {MessageType::UpdateCommit, MessageType::UpdateAbort}) {
+            const auto error = f.Error(type);
+            CHECK(error.error == "conflict");
+            CHECK(error.reason == std::optional<std::string>{"no_session"});
+            CHECK_FALSE(error.next_offset.has_value());
+        }
+        CHECK(f.Error(MessageType::UpdateChunk, ChunkBody(0, f.image)).error == "conflict");
+    }
+    REQUIRE(IsSuccess(Send(f.host, MessageType::UpdateBegin, BeginBody(f.image)),
+                      MessageType::UpdateBegin));
+    SUBCASE("a chunk without its offset") {
+        CHECK(f.Error(MessageType::UpdateChunk, "abc").error == "malformed");
+    }
+    SUBCASE("a chunk at the wrong offset") {
+        const auto error = f.Error(MessageType::UpdateChunk, ChunkBody(kBadOffset, f.image));
+        CHECK(error.error == "invalid");
+        CHECK(error.reason == std::optional<std::string>{"unexpected_offset"});
+        CHECK(error.next_offset == std::optional<std::uint32_t>{0});
+    }
+    SUBCASE("a commit before every byte arrived") {
+        const auto error = f.Error(MessageType::UpdateCommit);
+        CHECK(error.error == "invalid");
+        CHECK(error.reason == std::optional<std::string>{"incomplete"});
+        CHECK(error.next_offset == std::optional<std::uint32_t>{0});
+    }
+    SUBCASE("a read-back that does not match ends the session") {
+        f.image.front() ^= 1U;  // differs from the SHA-256 sent with begin
+        REQUIRE(IsSuccess(Send(f.host, MessageType::UpdateChunk, ChunkBody(0, f.image)),
+                          MessageType::UpdateChunk));
+        const auto error = f.Error(MessageType::UpdateCommit);
+        CHECK(error.error == "failed");
+        CHECK(error.reason == std::optional<std::string>{"verify_failed"});
+        CHECK_FALSE(error.next_offset.has_value());
+        const auto status =
+            Parse<link_test::UpdateStatusReply>(Send(f.host, MessageType::UpdateStatus).payload);
+        CHECK(status.last_result == "verify_failed");
+        CHECK(status.active_slot == std::optional<std::string>{"A"});
+        CHECK_FALSE(status.trial_pending);
+    }
+    SUBCASE("abort") {
+        REQUIRE(IsSuccess(Send(f.host, MessageType::UpdateAbort), MessageType::UpdateAbort));
+        CHECK(Send(f.host, MessageType::UpdateAbort).header.flags ==
+              (pedal::kFlagResponse | pedal::kFlagError));
+        const auto status =
+            Parse<link_test::UpdateStatusReply>(Send(f.host, MessageType::UpdateStatus).payload);
+        CHECK(status.last_result == "aborted");
+        CHECK(f.host.policy.Mode() == pedal::WriteMode::Normal);
+    }
+}
+
+TEST_CASE("update.status reports the boot state and the last result") {
+    UpdateFixture f;
+    SUBCASE("without a boot state") {
+        f.host.bootState.current.reset();
+        const LinkReply reply = Send(f.host, MessageType::UpdateStatus);
+        REQUIRE(IsSuccess(reply, MessageType::UpdateStatus));
+        CHECK(reply.payload == R"({"trial_pending":false,"last_result":"none"})");
+    }
+    SUBCASE("a trial pending") {
+        pedal::BootState& state = f.host.bootState.current->state;
+        state.trial = true;
+        state.attemptsLeft = kAttemptsLeft;
+        const auto status =
+            Parse<link_test::UpdateStatusReply>(Send(f.host, MessageType::UpdateStatus).payload);
+        CHECK(status.trial_pending);
+        CHECK(status.attempts_left == std::optional<unsigned>{kAttemptsLeft});
+        CHECK(status.last_result == "trial");
+    }
+    SUBCASE("after a rollback") {
+        f.host.bootState.current->state.lastTrial = pedal::TrialResult::RolledBack;
+        const auto status =
+            Parse<link_test::UpdateStatusReply>(Send(f.host, MessageType::UpdateStatus).payload);
+        CHECK(status.last_result == "rolled_back");
+        CHECK(status.active_slot == std::optional<std::string>{"A"});
+        CHECK_FALSE(status.attempts_left.has_value());
+    }
+    SUBCASE("after a confirmed trial") {
+        f.host.bootState.current->state.lastTrial = pedal::TrialResult::Confirmed;
+        CHECK(Parse<link_test::UpdateStatusReply>(Send(f.host, MessageType::UpdateStatus).payload)
+                  .last_result == "confirmed");
+    }
+}
+
+TEST_CASE("update results and errors are named for the host") {
+    using pedal::UpdateOutcome;
+    using pedal::UpdateResult;
+    const std::array sessions{
+        std::pair{UpdateOutcome::Switched, std::string_view{"switched"}},
+        std::pair{UpdateOutcome::AbortedByHost, std::string_view{"aborted"}},
+        std::pair{UpdateOutcome::LinkLost, std::string_view{"link_lost"}},
+        std::pair{UpdateOutcome::TimedOut, std::string_view{"timed_out"}},
+        std::pair{UpdateOutcome::VerifyFailed, std::string_view{"verify_failed"}},
+        std::pair{UpdateOutcome::StorageFailed, std::string_view{"storage_failed"}}};
+    for (const auto& [outcome, name] : sessions) {
+        CAPTURE(name);
+        // This run's session wins over the boot state.
+        const pedal::UpdateStatusReport report{
+            .bootState = ConfirmedOnA(), .lastSession = outcome, .session = std::nullopt};
+        CHECK(pedal::UpdateResultName(pedal::LastUpdateResult(report)) == name);
+    }
+    CHECK(pedal::UpdateResultName(UpdateResult::None) == "none");
+
+    const std::array errors{
+        std::pair{pedal::UpdateError::Storage, std::string_view{"failed"}},
+        std::pair{pedal::UpdateError::Unavailable, std::string_view{"failed"}},
+        std::pair{pedal::UpdateError::PastEnd, std::string_view{"invalid"}},
+        std::pair{pedal::UpdateError::RebootPending, std::string_view{"conflict"}}};
+    for (const auto& [error, code] : errors) {
+        CAPTURE(pedal::UpdateErrorName(error));
+        const LinkError link = pedal::UpdateLinkError({.error = error, .nextOffset = kBadOffset});
+        CHECK(pedal::LinkErrorName(link.code) == code);
+        const auto json = Parse<link_test::ErrorReply>(pedal::ErrorJson(link));
+        CHECK(json.reason == std::optional<std::string>{pedal::UpdateErrorName(error)});
+        CHECK(json.next_offset.has_value() == pedal::SessionContinues(error));
+    }
 }

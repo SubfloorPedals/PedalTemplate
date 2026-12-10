@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Bench tool for the pedal's USB link (design D11, task 18.12).
+"""Bench tool for the pedal's USB link (design D11, tasks 18.12, 19.10, 20.10).
 
 Talks to the pedal over its CDC serial port: framing, requests, replies.
 Needs pyserial (pip install pyserial) for everything except --self-test.
 
 Frame: 0x00 | COBS(type u8 | flags u8 | request_id u16 LE | payload |
-crc32 u32 LE) | 0x00. Payloads are JSON. A request has a request id above 0
-and no flags; its response has the same type and id and the Response flag
-(plus the Error flag for {"error", "message"[, "location"]}).
+crc32 u32 LE) | 0x00. Payloads are JSON, except update.chunk (offset u32 LE,
+then the image bytes). A request has a request id above 0 and no flags; its
+response has the same type and id and the Response flag (plus the Error flag
+for {"error", "message"[, "location"][, "reason", "next_offset"]}).
 
 Examples:
     tools/pedal_link.py /dev/cu.usbmodem1101 info
@@ -24,6 +25,9 @@ Examples:
     tools/pedal_link.py /dev/cu.usbmodem1101 presets get 1
     tools/pedal_link.py /dev/cu.usbmodem1101 presets select 1
     tools/pedal_link.py /dev/cu.usbmodem1101 presets delete 2
+    tools/pedal_link.py /dev/cu.usbmodem1101 update build/app/passthrough/app.bin 1.0.0
+    tools/pedal_link.py /dev/cu.usbmodem1101 update-status
+    tools/pedal_link.py /dev/cu.usbmodem1101 update-abort
     tools/pedal_link.py /dev/cu.usbmodem1101 raw 0x40 '{}'
     tools/pedal_link.py --self-test
 """
@@ -31,6 +35,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import struct
@@ -53,15 +58,29 @@ TYPE_PRESETS_GET = 0x41
 TYPE_PRESETS_SAVE = 0x42
 TYPE_PRESETS_SELECT = 0x43
 TYPE_PRESETS_DELETE = 0x44
+TYPE_UPDATE_BEGIN = 0x50
+TYPE_UPDATE_CHUNK = 0x51
+TYPE_UPDATE_COMMIT = 0x52
+TYPE_UPDATE_ABORT = 0x53
+TYPE_UPDATE_STATUS = 0x54
 TYPE_LOG_GET = 0x60
 TYPE_REBOOT = 0x70
 
 HELLO_TIMEOUT = 2.0
 REPLY_TIMEOUT = 3.0
+COMMIT_TIMEOUT = 15.0  # closes, reads app.bin back and switches the boot state
+UPDATE_CHUNK = 4096  # image bytes per update.chunk; the pedal takes up to max_chunk
+CHUNK_RETRIES = 3  # resumes at the pedal's next_offset before giving up
+REBOOT_TIMEOUT = 60.0  # bootloader, startup and, on trial, the confirmation
+TRIAL_POLL_INTERVAL = 2.0
 
 
 class LinkError(Exception):
     """An error response from the pedal, or no response."""
+
+    def __init__(self, text: str, data: dict | None = None):
+        super().__init__(text)
+        self.data = data or {}
 
 
 # --- Framing -------------------------------------------------------------------
@@ -174,9 +193,11 @@ class Link:
                 return self.hello
         return None
 
-    def request(self, msg_type: int, body=None, timeout: float = REPLY_TIMEOUT):
+    def request(self, msg_type: int, body=None, timeout: float = REPLY_TIMEOUT, payload=None):
+        """Sends body as JSON (or payload as raw bytes) and returns the JSON reply."""
         request_id = next(self.ids)
-        payload = json.dumps({} if body is None else body).encode()
+        if payload is None:
+            payload = json.dumps({} if body is None else body).encode()
         self.log(f"-> type 0x{msg_type:02x} id {request_id}: {payload[:200]!r}")
         self.serial.write(encode_frame(msg_type, 0, request_id, payload))
         for reply_type, flags, reply_id, reply in self.frames(timeout):
@@ -184,7 +205,7 @@ class Link:
                 continue  # hello, or a reply to an earlier request
             data = parse_json(reply)
             if flags & FLAG_ERROR or reply_type != msg_type:
-                raise LinkError(describe_error(data))
+                raise LinkError(describe_error(data), data)
             return data
         raise LinkError(f"no response to request {request_id} within {timeout} s")
 
@@ -201,6 +222,10 @@ def describe_error(data: dict) -> str:
             f" (in {location.get('section', '?')}, line {location.get('line')}, "
             f"column {location.get('column')}: {location.get('reason')})"
         )
+    if "reason" in data:
+        text += f" [{data['reason']}]"
+    if "next_offset" in data:
+        text += f" (next offset {data['next_offset']})"
     return text
 
 
@@ -264,6 +289,108 @@ def presets(link: Link, args):
         print("deleted", file=sys.stderr)
 
 
+def describe_status(status: dict) -> str:
+    if "active_slot" not in status:
+        return f"no boot state; last result {status.get('last_result')}"
+    slots = status.get("slots", {})
+    text = (
+        f"active slot {status['active_slot']} "
+        f"({slots.get(status['active_slot'], {}).get('version', '?')}), "
+        f"last result {status['last_result']}"
+    )
+    if status.get("trial_pending"):
+        text += f", on trial ({status.get('attempts_left')} boot attempts left)"
+    return text
+
+
+def send_image(link: Link, image: bytes, version: str, chunk_size: int) -> dict:
+    """Streams the image and commits it; returns the commit reply."""
+    begin = link.request(
+        TYPE_UPDATE_BEGIN,
+        {"size": len(image), "sha256": hashlib.sha256(image).hexdigest(), "version": version},
+    )
+    print(f"writing slot {begin['slot']}", file=sys.stderr)
+    chunk_size = max(1, min(chunk_size, begin["max_chunk"]))
+    offset = 0
+    retries = CHUNK_RETRIES
+    while offset < len(image):
+        part = image[offset : offset + chunk_size]
+        try:
+            reply = link.request(TYPE_UPDATE_CHUNK, payload=struct.pack("<I", offset) + part)
+        except LinkError as error:
+            # A rejected offset or a lost reply: resume where the pedal stands.
+            if retries == 0:
+                raise
+            retries -= 1
+            if "next_offset" in error.data:
+                offset = error.data["next_offset"]
+            else:
+                session = link.request(TYPE_UPDATE_STATUS).get("session")
+                if session is None:
+                    raise  # the session ended
+                offset = session["received"]
+            link.log(f"resuming at {offset}: {error}")
+            continue
+        offset = reply["next_offset"]
+        retries = CHUNK_RETRIES
+        print(f"\r{offset} / {len(image)} bytes", end="", file=sys.stderr)
+    print(file=sys.stderr)
+    return link.request(TYPE_UPDATE_COMMIT, timeout=COMMIT_TIMEOUT)
+
+
+def wait_after_update(port: str, verbose: bool, slot: str) -> bool:
+    """Reconnects after the reboot and waits until the trial ends."""
+    import serial  # pyserial
+
+    deadline = time.monotonic() + REBOOT_TIMEOUT
+    time.sleep(1.0)  # the pedal flushes, fades to bypass and resets
+    while time.monotonic() < deadline:
+        try:
+            link = Link(port, verbose=verbose)
+        except serial.SerialException:
+            time.sleep(0.5)  # not enumerated yet
+            continue
+        try:
+            if link.wait_for_hello() is None:
+                continue
+            status = link.request(TYPE_UPDATE_STATUS)
+            print(describe_status(status), file=sys.stderr)
+            if not status.get("trial_pending"):
+                return status.get("active_slot") == slot and status["last_result"] == "confirmed"
+            time.sleep(TRIAL_POLL_INTERVAL)
+        except (LinkError, serial.SerialException):
+            pass  # a reset during the trial: reconnect
+        finally:
+            link.close()
+    print("the pedal did not finish its trial in time", file=sys.stderr)
+    return False
+
+
+def update(link: Link, args) -> int:
+    with open(args.image, "rb") as file:
+        image = file.read()
+    try:
+        commit = send_image(link, image, args.version, args.chunk)
+    except (LinkError, KeyboardInterrupt):
+        try:
+            link.request(TYPE_UPDATE_ABORT)  # leaves the boot state as it was
+        except LinkError:
+            pass
+        raise
+    print(
+        f"slot {commit['slot']} verified (CRC32 {commit['crc32']}, version {commit['version']}), "
+        "rebooting",
+        file=sys.stderr,
+    )
+    if args.no_wait:
+        return 0
+    link.close()
+    if wait_after_update(args.port, args.verbose, commit["slot"]):
+        print("update confirmed", file=sys.stderr)
+        return 0
+    return 1
+
+
 def run(args) -> int:
     link = Link(args.port, verbose=args.verbose)
     try:
@@ -293,6 +420,15 @@ def run(args) -> int:
             print("rebooting", file=sys.stderr)
         elif args.command == "presets":
             presets(link, args)
+        elif args.command == "update":
+            return update(link, args)
+        elif args.command == "update-status":
+            status = link.request(TYPE_UPDATE_STATUS)
+            print(describe_status(status), file=sys.stderr)
+            print_json(status)
+        elif args.command == "update-abort":
+            link.request(TYPE_UPDATE_ABORT)
+            print("aborted", file=sys.stderr)
         elif args.command == "raw":
             print_json(link.request(int(args.type, 0), json.loads(args.body)))
         return 0
@@ -318,6 +454,9 @@ def self_test() -> int:
     else:
         raise AssertionError("corrupted frame accepted")
     assert zlib.crc32(b"123456789") == 0xCBF43926  # the CRC of core/src/crc32.cpp
+    chunk = struct.pack("<I", 0x01020304) + bytes(range(256)) * 16
+    framed = encode_frame(TYPE_UPDATE_CHUNK, 0, 9, chunk)
+    assert b"\x00" not in framed[1:-1] and decode_frame(framed[1:-1])[3] == chunk
     print("self-test passed")
     return 0
 
@@ -347,6 +486,13 @@ def main() -> int:
     save.add_argument("id", type=int)
     save.add_argument("name")
     save.add_argument("--file", help="settings JSON (settings-get shape), - for stdin")
+    upd = commands.add_parser("update", help="write an app.bin to the inactive slot and reboot")
+    upd.add_argument("image", help="app.bin")
+    upd.add_argument("version", help="version stored in the boot state, major.minor.patch")
+    upd.add_argument("--chunk", type=int, default=UPDATE_CHUNK, help="bytes per chunk")
+    upd.add_argument("--no-wait", action="store_true", help="do not wait for the trial")
+    commands.add_parser("update-status", help="slots, versions, trial, last result")
+    commands.add_parser("update-abort", help="abort a running update session")
     raw = commands.add_parser("raw", help="send any request type")
     raw.add_argument("type", help="message type, e.g. 0x40")
     raw.add_argument("body", nargs="?", default="{}", help="JSON body")

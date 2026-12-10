@@ -40,7 +40,9 @@ constexpr std::size_t kOffsetCrcA = 24;
 constexpr std::size_t kOffsetCrcB = 28;
 constexpr std::size_t kOffsetVersionA = 32;
 constexpr std::size_t kOffsetVersionB = 36;
-// Bytes 40 to 59 are reserved: written as zero, covered by the CRC.
+constexpr std::size_t kOffsetLastTrial = 40;
+// Bytes 41 to 59 are reserved: written as zero, covered by the CRC. Byte 40
+// was reserved before it held lastTrial: older records read as None.
 constexpr std::size_t kOffsetCrc = 60;
 
 constexpr std::uint32_t kMagic = 0x5342'4450U;  // "PDBS" in byte order, little endian
@@ -112,6 +114,7 @@ BootStateRecord EncodeBootState(const BootState& state) noexcept {
     Store<kOffsetCrcB>(out, state.Image(Slot::B).crc32);
     Store<kOffsetVersionA>(out, state.Image(Slot::A).version);
     Store<kOffsetVersionB>(out, state.Image(Slot::B).version);
+    Store<kOffsetLastTrial>(out, static_cast<std::uint8_t>(state.lastTrial));
     Store<kOffsetCrc>(out, RecordCrc(record));
     return record;
 }
@@ -132,7 +135,9 @@ DecodeResult DecodeBootState(ConstRecord record) noexcept {
     const auto active = ToSlot(Load<kOffsetActive, std::uint8_t>(record));
     const auto previous = ToSlot(Load<kOffsetPrevious, std::uint8_t>(record));
     const auto trial = Load<kOffsetTrial, std::uint8_t>(record);
-    if (!active || !previous || trial > 1) {
+    const auto lastTrial = Load<kOffsetLastTrial, std::uint8_t>(record);
+    if (!active || !previous || trial > 1 ||
+        lastTrial > static_cast<std::uint8_t>(TrialResult::RolledBack)) {
         return std::unexpected(DecodeError::BadField);
     }
 
@@ -142,6 +147,8 @@ DecodeResult DecodeBootState(ConstRecord record) noexcept {
         .previous = *previous,
         .trial = trial == 1,
         .attemptsLeft = Load<kOffsetAttempts, std::uint8_t>(record),
+        .slots = {},
+        .lastTrial = static_cast<TrialResult>(lastTrial),
     };
     state.Image(Slot::A) = SlotImage{.size = Load<kOffsetSizeA, std::uint32_t>(record),
                                      .crc32 = Load<kOffsetCrcA, std::uint32_t>(record),
@@ -210,6 +217,7 @@ BootDecision DecideBoot(const std::optional<SelectedBootState>& current) noexcep
     rolledBack.previous = state.active;
     rolledBack.trial = false;
     rolledBack.attemptsLeft = 0;
+    rolledBack.lastTrial = TrialResult::RolledBack;
     return BootDecision{.reason = BootReason::RolledBack,
                         .order = {fallback, state.active},
                         .verifyAgainstRecord = true,
@@ -249,7 +257,8 @@ BootState BuildInitialBootState(const SlotImage& image) noexcept {
                      .previous = Slot::B,
                      .trial = false,
                      .attemptsLeft = 0,
-                     .slots = {image, image}};
+                     .slots = {image, image},
+                     .lastTrial = TrialResult::None};
 }
 
 BootState BuildUpdateSwitch(const std::optional<BootState>& current,
@@ -260,6 +269,7 @@ BootState BuildUpdateSwitch(const std::optional<BootState>& current,
     next.active = target;
     next.trial = true;
     next.attemptsLeft = kTrialAttempts;
+    next.lastTrial = TrialResult::None;
     next.Image(target) = newImage;
     return next;
 }
@@ -271,6 +281,7 @@ std::optional<BootState> BuildTrialConfirmed(const BootState& current) noexcept 
     BootState next = current;
     next.trial = false;
     next.attemptsLeft = 0;
+    next.lastTrial = TrialResult::Confirmed;
     return next;
 }
 

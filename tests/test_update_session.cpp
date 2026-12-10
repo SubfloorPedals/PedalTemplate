@@ -101,6 +101,7 @@ BootState Confirmed(Slot active) {
         .attemptsLeft = 0,
         .slots = {SlotImage{.size = kOldSizeA, .crc32 = kOldCrcA, .version = 1},
                   SlotImage{.size = kOldSizeB, .crc32 = kOldCrcB, .version = 1}},
+        .lastTrial = pedal::TrialResult::None,
     };
 }
 

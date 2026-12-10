@@ -44,6 +44,7 @@
 #include <pedal/json_error.h>
 #include <pedal/presets.h>
 #include <pedal/settings.h>
+#include <pedal/update_session.h>
 
 #include <array>
 #include <cstddef>
@@ -71,10 +72,9 @@ enum class MessageType : std::uint8_t {
     PresetsSave = 0x42,
     PresetsSelect = 0x43,
     PresetsDelete = 0x44,
-    // Reserved for task group 20 (update); "unsupported" until then.
     UpdateBegin = 0x50,
-    UpdateChunk = 0x51,
-    UpdateFinish = 0x52,
+    UpdateChunk = 0x51,  // binary payload: offset u32 LE, then the image bytes
+    UpdateCommit = 0x52,
     UpdateAbort = 0x53,
     UpdateStatus = 0x54,
     LogGet = 0x60,
@@ -92,6 +92,7 @@ enum class LinkErrorCode : std::uint8_t {
     TooLarge,     // frame or response beyond kMaxPayloadSize
     Failed,       // the pedal could not carry it out (storage, ...)
     NotFound,     // the request names something that does not exist (a preset id)
+    Conflict,     // the request does not fit the pedal's state (update session)
 };
 
 [[nodiscard]] std::string_view LinkErrorName(LinkErrorCode code) noexcept;
@@ -100,10 +101,17 @@ struct LinkError {
     LinkErrorCode code = LinkErrorCode::Failed;
     std::string message;
     std::optional<JsonError> location;
+    // update.* errors: written as "reason" and, while the session continues,
+    // "next_offset".
+    std::optional<UpdateFailure> update;
 };
 
 // not_found, invalid (name, count), too_large (document) or failed.
 [[nodiscard]] LinkError PresetLinkError(PresetError error);
+
+// invalid (size, offset, incomplete image), conflict (session state) or
+// failed (card, verification).
+[[nodiscard]] LinkError UpdateLinkError(const UpdateFailure& failure);
 
 // --- Request data --------------------------------------------------------------
 
@@ -136,6 +144,35 @@ struct LogRead {
     std::size_t length = 0;      // bytes placed in the buffer
 };
 
+// update.chunk: the offset in front of the data, and the most data per frame.
+inline constexpr std::size_t kUpdateChunkHeaderSize = 4;
+inline constexpr std::size_t kMaxUpdateChunkData = kMaxPayloadSize - kUpdateChunkHeaderSize;
+
+// What update.status reports (firmware-update spec "Update status reporting").
+struct UpdateStatusReport {
+    std::optional<BootState> bootState;               // nothing: no card or no valid record
+    UpdateOutcome lastSession = UpdateOutcome::None;  // since startup
+    std::optional<UpdateProgress> session;            // while a session runs
+};
+
+// The result of the last update: this run's last session if there was one,
+// otherwise what the boot state says (trial pending, confirmed, rolled back).
+enum class UpdateResult : std::uint8_t {
+    None,
+    Trial,          // new firmware runs on trial, not yet confirmed
+    Confirmed,      // the new firmware confirmed itself
+    RolledBack,     // the trial failed; the previous slot is active again
+    Switched,       // verified and switched; reboot pending
+    Aborted,        // update.abort
+    LinkLost,       // the host closed the port or a new connection began
+    TimedOut,       // 30 s without a request of the session
+    VerifyFailed,   // the read-back SHA-256 did not match
+    StorageFailed,  // the card failed
+};
+
+[[nodiscard]] UpdateResult LastUpdateResult(const UpdateStatusReport& report) noexcept;
+[[nodiscard]] std::string_view UpdateResultName(UpdateResult result) noexcept;
+
 // What the framework provides to the requests.
 class ILinkHost {
 public:
@@ -165,6 +202,15 @@ public:
     // with the pickup rule), schedules the save.
     [[nodiscard]] virtual std::expected<void, LinkError> SelectPreset(std::uint32_t id) = 0;
     [[nodiscard]] virtual std::expected<void, LinkError> DeletePreset(std::uint32_t id) = 0;
+    // update.*: the framework's UpdateSession, with bypass and reboot around it.
+    [[nodiscard]] virtual std::expected<Slot, UpdateFailure> UpdateBegin(
+        const UpdateRequest& request) = 0;
+    [[nodiscard]] virtual std::expected<std::uint32_t, UpdateFailure> UpdateChunk(
+        std::uint32_t offset, std::span<const std::uint8_t> data) = 0;
+    // On success the framework reboots once the response went out.
+    [[nodiscard]] virtual std::expected<UpdateSwitched, UpdateFailure> UpdateCommit() = 0;
+    [[nodiscard]] virtual std::expected<void, UpdateFailure> UpdateAbort() = 0;
+    [[nodiscard]] virtual UpdateStatusReport UpdateStatus() = 0;
 
 protected:
     ~ILinkHost() = default;
@@ -196,6 +242,17 @@ struct LinkReply {
 // "settings" object; framework keys other than controls are ignored.
 [[nodiscard]] std::expected<Preset, LinkError> ParsePresetSave(std::string_view json,
                                                                ILinkHost& host);
+
+// Validates an update.begin body: {"size": n, "sha256": "<64 hex digits>",
+// "version": "major.minor.patch"}.
+[[nodiscard]] std::expected<UpdateRequest, LinkError> ParseUpdateBegin(std::string_view json);
+
+// update.status: {"active_slot", "previous_slot", "trial_pending",
+// "attempts_left", "last_result", "slots": {"A": {"size", "crc32",
+// "version"}, "B": ...}, "session": {"slot", "received", "size"}}; the boot
+// state's keys are omitted without one, "session" without a running session.
+[[nodiscard]] std::expected<std::string, LinkError> UpdateStatusJson(
+    const UpdateStatusReport& report);
 
 // --- Dispatcher ----------------------------------------------------------------
 

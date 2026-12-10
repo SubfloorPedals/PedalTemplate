@@ -253,6 +253,7 @@ TEST_CASE("stored settings: older sections are migrated before the hand-over") {
     const pedal::EffectSettingsReport report = pedal::HandOverEffectSettings(effect, payload);
     CHECK(report.migrations.size() == 2);
     CHECK(report.PayloadChanged());
+    CHECK(report.OlderSchemaLoaded());
     CHECK_FALSE(report.liveError.has_value());
     CHECK(report.storedSchema == kSchema);
     CHECK(payload.effect.str == R"({"gain":0.25,"schema":2})");
@@ -270,6 +271,7 @@ TEST_CASE("stored settings: newer or unreadable sections") {
         const auto report = pedal::HandOverEffectSettings(effect, payload);
         CHECK(report.migrations.empty());
         CHECK_FALSE(report.PayloadChanged());
+        CHECK_FALSE(report.OlderSchemaLoaded());
         CHECK(report.NewerSchema(kSchema));
         ControlValues controls;
         REQUIRE(effect.Start(EffectContext{.controls = &controls}));
@@ -283,6 +285,7 @@ TEST_CASE("stored settings: newer or unreadable sections") {
         REQUIRE(report.migrations.size() == 1);
         CHECK_FALSE(report.migrations.front().migrated);
         CHECK_FALSE(report.PayloadChanged());
+        CHECK(report.OlderSchemaLoaded());  // the older section is still on the card
         ControlValues controls;
         REQUIRE(effect.Start(EffectContext{.controls = &controls}));
         CHECK(effect.initSettings ==

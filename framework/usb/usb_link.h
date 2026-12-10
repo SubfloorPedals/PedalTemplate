@@ -52,6 +52,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "usb/cdc_gadget.h"
@@ -78,6 +79,18 @@ public:
     [[nodiscard]] bool TxDrained() const noexcept;
 
     [[nodiscard]] bool Connected() const noexcept { return m_pSerial != nullptr; }
+
+    // The host's current connection: the number of the port opening the link
+    // has handled, while DTR is set; nothing while the port is closed. A
+    // firmware update ends when this changes (task 20.6). An unplugged cable
+    // shows only at the next bus reset (Circle reports no suspend); until
+    // then the 30 s inactivity timeout ends the session.
+    [[nodiscard]] std::optional<std::uint32_t> Connection() const noexcept {
+        if (m_pSerial == nullptr || !m_Gadget.PortOpen()) {
+            return std::nullopt;
+        }
+        return m_HandledOpenings;
+    }
 
 private:
     static constexpr std::size_t kReadChunk = 512;  // one bulk transfer

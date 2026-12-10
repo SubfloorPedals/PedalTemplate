@@ -91,14 +91,22 @@ pedal::SettingsPayload& CSettingsStore::Change() {
     return m_Payload;
 }
 
+void CSettingsStore::HoldSaves(bool hold) {
+    if (hold != m_Held) {
+        CLogger::Get()->Write(kFrom, LogNotice,
+                              hold ? "saves held back during the firmware trial" : "saves resumed");
+    }
+    m_Held = hold;
+}
+
 void CSettingsStore::Poll(std::chrono::milliseconds now) {
-    if (m_Available && m_Scheduler.Due(now)) {
+    if (m_Available && !m_Held && m_Scheduler.Due(now)) {
         Save(now);
     }
 }
 
 bool CSettingsStore::Flush(std::chrono::milliseconds now) {
-    if (m_Available && m_Scheduler.Pending()) {
+    if (m_Available && !m_Held && m_Scheduler.Pending()) {
         Save(now);
     }
     return !m_Scheduler.Pending();

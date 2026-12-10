@@ -59,8 +59,15 @@ public:
     void Poll(std::chrono::milliseconds now);
 
     // Before a reboot the framework requested: saves a pending change at
-    // once. False if it could not be saved.
+    // once. False if it could not be saved or saves are held.
     bool Flush(std::chrono::milliseconds now);
+
+    // Firmware on trial that loaded settings of an older effect schema holds
+    // its saves back until it confirms itself (design D5, task 20.8): a
+    // rollback then still finds settings the previous firmware can read.
+    // Changes stay pending and are saved once the hold ends.
+    void HoldSaves(bool hold);
+    [[nodiscard]] bool SavesHeld() const { return m_Held; }
 
 private:
     void Save(std::chrono::milliseconds now);
@@ -68,6 +75,7 @@ private:
 
     CSettingsVolume* m_pVolume;
     bool m_Available = false;
+    bool m_Held = false;
     pedal::SettingsPayload m_Payload;
     std::optional<pedal::SettingsLocation> m_Newest;  // nothing: no valid document on the card
     pedal::SaveScheduler m_Scheduler;
