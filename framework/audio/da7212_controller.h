@@ -32,11 +32,11 @@
 // It is attached to the I2S device by CPedalSoundDevice instead of Circle's
 // controller probe, which would try the WM8960 at the same I2C address.
 //
-// Core 0 only: I2C transfers and delays.
+// Core 0 only: I2C transfers and delays. Each register access holds the
+// I2C bus lock (CI2CBus), which an I2C display on core 2 shares.
 
 #pragma once
 
-#include <circle/i2cmaster.h>
 #include <circle/sound/soundcontroller.h>
 #include <circle/timer.h>
 #include <pedal/da7212.h>
@@ -45,9 +45,11 @@
 #include <optional>
 #include <span>
 
+#include "io/i2c_bus.h"
+
 class CDA7212SoundController final : public CSoundController {
 public:
-    CDA7212SoundController(CI2CMaster* pI2CMaster, CTimer* pTimer);
+    CDA7212SoundController(CI2CBus* pBus, CTimer* pTimer);
 
     // Wakes the codec, soft-resets it and identifies it by its reset
     // defaults (the DA7212 has no chip ID). False for any other device.
@@ -86,7 +88,7 @@ private:
     [[nodiscard]] bool ConfigureClocks();
     [[nodiscard]] bool WaitForPll(std::uint8_t lockMask, unsigned timeoutMs);
 
-    CI2CMaster* m_pI2CMaster;
+    CI2CBus* m_pBus;
     CTimer* m_pTimer;
     bool m_Muted = true;
     int m_VolumeDb = 0;

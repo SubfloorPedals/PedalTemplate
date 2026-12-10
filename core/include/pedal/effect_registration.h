@@ -38,6 +38,13 @@
 // kRegisteredEffect is constant initialized, so the framework can read the
 // pin assignment before any constructor has run and without constructing the
 // effect; create() constructs it later, in static storage.
+//
+// Display support (design D13, task 21.7): a registration refers to
+// pedal::CreateDisplayService, which only the framework's display library
+// defines, and only when the effect declares a display. The linker pulls
+// that library, with Circle's display driver, into the app only then; a build
+// without a display carries none of it. A declared display must be one the
+// framework has a driver for (DisplayDriverAvailable, hardware.h).
 
 #pragma once
 
@@ -53,7 +60,14 @@
 #include <string_view>
 #include <type_traits>
 
+// The framework's display service (framework/display/display_service.h).
+class IDisplayService;
+
 namespace pedal {
+
+// Defined by the framework's display library: constructs the display service
+// in static storage on the first call and returns it on later ones.
+[[nodiscard]] IDisplayService& CreateDisplayService();
 
 // Name and version reported to the companion app when the effect declares
 // none (usb-config-link spec, "Device information").
@@ -66,6 +80,7 @@ struct EffectRegistration {
     std::string_view name = kUnnamedEffect;         // the effect's kName, if declared
     std::string_view version = kUnversionedEffect;  // the effect's kVersion, if declared
     EffectBase& (*create)() = nullptr;              // constructs the effect; call once
+    IDisplayService& (*createDisplay)() = nullptr;  // set only with a declared display
 };
 
 extern const EffectRegistration kRegisteredEffect;
@@ -162,6 +177,14 @@ consteval void ReportHardware() {
                   "kHardware: a display renders at 1 to 30 fps");
 }
 
+// Fails the build for a display the framework has no driver for.
+template <bool kAvailable>
+consteval void ReportDisplayDriver() {
+    static_assert(kAvailable,
+                  "kHardware: the framework has no driver for this display (SSD1306 on I2C, "
+                  "128x64 or 128x32)");
+}
+
 template <typename TEffect>
 [[nodiscard]] consteval EffectRegistration MakeEffectRegistration() {
     static_assert(std::derived_from<TEffect, EffectBase>,
@@ -181,7 +204,12 @@ template <typename TEffect>
                                         .deviceId = TEffect::kDeviceId,
                                         .name = kUnnamedEffect,
                                         .version = kUnversionedEffect,
-                                        .create = &CreateEffect<TEffect>};
+                                        .create = &CreateEffect<TEffect>,
+                                        .createDisplay = nullptr};
+        if constexpr (TEffect::kHardware.display.has_value()) {
+            ReportDisplayDriver<DisplayDriverAvailable(*TEffect::kHardware.display)>();
+            registration.createDisplay = &CreateDisplayService;
+        }
         if constexpr (DeclaresName<TEffect>) {
             registration.name = TEffect::kName;
         }

@@ -39,7 +39,6 @@
 #include <SDCard/emmc.h>
 #include <circle/devicenameservice.h>
 #include <circle/exceptionhandler.h>
-#include <circle/i2cmaster.h>
 #include <circle/interrupt.h>
 #include <circle/koptions.h>
 #include <circle/logger.h>
@@ -64,7 +63,9 @@
 #include "audio/da7212_controller.h"
 #include "audio/sound_device.h"
 #include "cores.h"
+#include "display/display_service.h"
 #include "io/controls.h"
+#include "io/i2c_bus.h"
 #include "io/relay.h"
 #include "io/status_led.h"
 #include "storage/boot_state_store.h"
@@ -109,6 +110,7 @@ private:
     void SetUpEffect();
     bool InitEffect();
     pedal::StepResult StartControls();
+    pedal::StepResult StartDisplay();
     void PollControls(std::chrono::milliseconds now);
     bool StartCodec();
     bool StartAudioStream();
@@ -177,7 +179,7 @@ private:
     CLogWriter m_LogWriter;
     CBootStateStore m_BootState;  // for the update session and trial confirmation
     CSlotWriter m_SlotWriter;     // app.bin on the inactive slot, during an update
-    CI2CMaster m_I2CMaster;       // I2C1, GPIO 2/3: the DA7212 (and later a display)
+    CI2CBus m_I2CBus;             // I2C1, GPIO 2/3: the DA7212 and an I2C display
     CDA7212SoundController m_Codec;
     std::optional<CPedalSoundDevice> m_Sound;  // created at the audio-stream step
     CAudioEngine m_AudioEngine;
@@ -185,6 +187,7 @@ private:
     std::optional<pedal::RampedOutput> m_Output;  // the effect with the fade, at the audio start
     pedal::ControlValues m_ControlValues;         // written by the controls, read by the effect
     CControls m_Controls;                         // switches, encoders, potentiometers
+    IDisplayService* m_pDisplay = nullptr;        // started at the display step, if declared
     CUsbLink m_UsbLink;                           // companion app (design D11)
     pedal::BootSlotName m_ActiveSlot = pedal::BootSlotName::Unknown;  // for device info
     bool m_OnTrial = false;       // the boot state's trial flag was set at startup

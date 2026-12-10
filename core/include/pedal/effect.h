@@ -44,7 +44,11 @@
 //     framework published since the last block. Real time.
 //   - Process: core 1, once per block. Real time: no allocation, no locks,
 //     no I/O, no blocking.
-//   - Render: core 2, at the display's rate, only with a declared display.
+//   - Render: core 2, at the display's rate, only with a declared display
+//     and only after Init succeeded. Draws into the canvas (canvas.h), which
+//     the framework then pushes to the display. Reads the control values and
+//     what the effect shares through atomics; not LiveSettings, which belong
+//     to core 1. No allocation, and no I2C or SPI of its own.
 //   - Migrate: core 0, at startup, for each stored section with an older
 //     schema; rewrites the JSON to the current schema.
 //
@@ -58,6 +62,7 @@
 
 #include <pedal/audio_block.h>
 #include <pedal/audio_config.h>
+#include <pedal/canvas.h>
 #include <pedal/control_values.h>
 #include <pedal/json_error.h>
 #include <pedal/settings.h>
@@ -70,9 +75,6 @@
 #include <string_view>
 
 namespace pedal {
-
-// The drawing surface of a display (display-support spec, task group 21).
-class Canvas;
 
 // What Init gets besides the settings.
 struct EffectContext {
@@ -117,6 +119,7 @@ public:
 
     // --- Core 2 ---
 
+    // Calls Render once the effect started; before, it leaves the canvas.
     virtual void RenderFrame(Canvas& canvas) = 0;
 };
 
@@ -133,7 +136,7 @@ public:
     }
     virtual void OnSettings(const Settings& /*settings*/) noexcept {}
     virtual void Process(AudioBlock& block, const ControlValues& controls) noexcept = 0;
-    virtual void Render(Canvas& /*canvas*/) {}
+    virtual void Render(Canvas& /*canvas*/, const ControlValues& /*controls*/) {}
 
     // Default: only the current schema loads unchanged; an older section is
     // left as it is, and tolerant reading keeps what still fits.
@@ -187,7 +190,11 @@ public:
         Process(block, *m_pControls);
     }
 
-    void RenderFrame(Canvas& canvas) final { Render(canvas); }
+    void RenderFrame(Canvas& canvas) final {
+        if (m_pControls != nullptr) {
+            Render(canvas, *m_pControls);
+        }
+    }
 
 protected:
     // The settings the audio core runs with, for Process and OnSettings

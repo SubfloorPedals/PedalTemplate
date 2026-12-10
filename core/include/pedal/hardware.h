@@ -194,9 +194,21 @@ enum class DisplayBus : std::uint8_t {
 inline constexpr std::uint8_t kMaxDisplayFps = 30;
 inline constexpr std::uint8_t kDefaultDisplayI2cAddress = 0x3C;
 
-// An optional display (display-support spec). The display model is chosen by
-// the display service (task group 21); this states its bus and pins.
+// Display models the framework drives (display-support spec "Optional
+// display service"; Circle's addon/display drivers).
+enum class DisplayModel : std::uint8_t {
+    Ssd1306,  // 128x32 or 128x64, 1 bit per pixel, on I2C (CSSD1306Display)
+};
+
+inline constexpr std::uint16_t kSsd1306Width = 128;
+inline constexpr std::uint16_t kSsd1306Height = 64;  // or 32
+
+// An optional display (display-support spec): model, size, bus and pins.
+// The default is an SSD1306 of 128x64 pixels at I2C address 0x3C.
 struct DisplayConfig {
+    DisplayModel model = DisplayModel::Ssd1306;
+    std::uint16_t width = kSsd1306Width;
+    std::uint16_t height = kSsd1306Height;
     DisplayBus bus = DisplayBus::I2c;
     std::uint8_t i2cAddress = kDefaultDisplayI2cAddress;  // I2C only
     std::optional<Gpio> chipSelect;                       // SPI only: CE0 (8) or CE1 (7)
@@ -215,6 +227,22 @@ struct Hardware {
     std::optional<Mcp3008Bus> adc;         // needed for potentiometers
     std::optional<DisplayConfig> display;  // default: none
 };
+
+// True when the framework has a driver for `display` (model, bus and size).
+[[nodiscard]] constexpr bool DisplayDriverAvailable(const DisplayConfig& display) noexcept {
+    switch (display.model) {
+        case DisplayModel::Ssd1306:
+            return display.bus == DisplayBus::I2c && display.width == kSsd1306Width &&
+                   (display.height == kSsd1306Height || display.height == kSsd1306Height / 2);
+    }
+    return false;
+}
+
+// True when a display shares I2C1 with the DA7212; the bus then runs in fast
+// mode (400 kHz), so a display band takes about 3.5 ms of bus time.
+[[nodiscard]] constexpr bool UsesI2cDisplay(const Hardware& hardware) noexcept {
+    return hardware.display.has_value() && hardware.display->bus == DisplayBus::I2c;
+}
 
 namespace detail {
 // Not constexpr: reaching it in a constant evaluation fails the build.

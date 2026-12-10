@@ -21,8 +21,9 @@
 // Multi-core split (design D6). Core 0 runs Circle, the startup sequence and
 // the main loop (CKernel). Core 1 waits until the startup sequence starts the
 // audio loop, then runs it block by block and counts the blocks for the
-// watchdog. Core 2 is reserved for display rendering and core 3 for effects
-// that need more DSP; both halt for now.
+// watchdog. Core 2 renders the display (design D13), once the display
+// service starts it; without a display it waits for good. Core 3 is reserved
+// for effects that need more DSP and halts for now.
 
 #pragma once
 
@@ -48,6 +49,23 @@ protected:
     ~IAudioLoop() = default;
 };
 
+// The render loop body, run on core 2: never on the audio core, so a slow
+// display push cannot drop an audio block.
+class IRenderLoop {
+public:
+    IRenderLoop() = default;
+    IRenderLoop(const IRenderLoop&) = delete;
+    IRenderLoop& operator=(const IRenderLoop&) = delete;
+    IRenderLoop(IRenderLoop&&) = delete;
+    IRenderLoop& operator=(IRenderLoop&&) = delete;
+
+    // Waits until the next frame is due, renders it and pushes it.
+    virtual void RenderNext() noexcept = 0;
+
+protected:
+    ~IRenderLoop() = default;
+};
+
 class CPedalCores final : public CMultiCoreSupport {
 public:
     explicit CPedalCores(CMemorySystem* pMemorySystem);
@@ -59,14 +77,20 @@ public:
     // the system.
     void StartAudio(IAudioLoop& loop);
 
+    // Core 0: lets core 2 run the given loop, once. The loop must outlive
+    // the system.
+    void StartRender(IRenderLoop& loop);
+
     // Blocks completed by core 1 so far.
     [[nodiscard]] std::uint64_t AudioBlocks() const;
 
 private:
     void RunAudioCore();
+    void RunRenderCore();
 
     std::atomic<IAudioLoop*> m_pAudioLoop{nullptr};
     std::atomic<std::uint64_t> m_AudioBlocks{0};
+    std::atomic<IRenderLoop*> m_pRenderLoop{nullptr};
 
     static_assert(std::atomic<IAudioLoop*>::is_always_lock_free &&
                       std::atomic<std::uint64_t>::is_always_lock_free,

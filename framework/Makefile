@@ -31,17 +31,30 @@ FRAMEWORK_SOURCES := main.cpp kernel.cpp cores.cpp watchdog_service.cpp syscalls
                      storage/settings_store.cpp storage/log_writer.cpp \
                      storage/boot_state_store.cpp storage/slot_writer.cpp \
                      storage/fatfs/diskio.cpp \
+                     io/i2c_bus.cpp \
                      usb/cdc_gadget.cpp usb/usb_link.cpp
 CORE_SOURCES      := $(notdir $(wildcard $(REPO_ROOT)/core/src/*.cpp))
 EFFECT_SOURCES    := $(notdir $(wildcard $(EFFECT_DIR)/*.cpp))
 SOURCES           := $(notdir $(FRAMEWORK_SOURCES)) $(CORE_SOURCES) $(EFFECT_SOURCES)
 
-ifneq ($(words $(SOURCES)),$(words $(sort $(SOURCES))))
-$(error source file names must be unique across framework/, core/src/ and $(EFFECT_DIR): $(SOURCES))
+# Display library (design D13, task 21.7): the display service and Circle's
+# SSD1306 driver, archived instead of linked as objects. The linker takes an
+# archive member only for a symbol something refers to, and only the
+# registration of an effect that declares a display refers to
+# pedal::CreateDisplayService (core/include/pedal/effect_registration.h).
+# Every build compiles the library, so it keeps building; only a build with
+# a display links it into app.bin.
+DISPLAY_SOURCES   := display_service.cpp ssd1306display.cpp
+DISPLAY_OBJS      := $(DISPLAY_SOURCES:.cpp=.o)
+DISPLAY_LIB       := libpedaldisplay.a
+
+ALL_SOURCES       := $(SOURCES) $(DISPLAY_SOURCES)
+ifneq ($(words $(ALL_SOURCES)),$(words $(sort $(ALL_SOURCES))))
+$(error source file names must be unique across framework/, core/src/ and $(EFFECT_DIR): $(ALL_SOURCES))
 endif
 
 vpath %.cpp $(FRAMEWORK_DIR) $(addprefix $(FRAMEWORK_DIR)/,$(sort $(dir $(FRAMEWORK_SOURCES)))) \
-            $(REPO_ROOT)/core/src $(EFFECT_DIR)
+            $(REPO_ROOT)/core/src $(EFFECT_DIR) $(FRAMEWORK_DIR)/display $(CIRCLEHOME)/addon/display
 
 # FatFs (design D10): compiled here with the framework's configuration
 # (framework/storage/fatfs/ffconf.h: volumes "boot", "slota", "slotb" and
@@ -66,7 +79,8 @@ INCLUDE := $(CIRCLE_STDLIB_INCLUDES) $(INCLUDE) -I $(REPO_ROOT)/core/include -I 
 # C library from newlib, and malloc from libcirclenewlib. Its file syscalls
 # are replaced by syscalls.cpp, so the glue that needs Circle's FatFs is never
 # linked; Circle's FatFs library itself is left out, ours replaces it.
-LIBS := $(CIRCLEHOME)/addon/SDCard/libsdcard.a \
+LIBS := $(DISPLAY_LIB) \
+        $(CIRCLEHOME)/addon/SDCard/libsdcard.a \
         $(CIRCLEHOME)/lib/usb/gadget/libusbgadget.a \
         $(CIRCLEHOME)/lib/usb/libusb.a \
         $(CIRCLEHOME)/lib/sound/libsound.a \
@@ -88,6 +102,14 @@ $(FATFS_COPIED): fatfs/%: $(FATFS_UPSTREAM)/%
 	@mkdir -p fatfs
 	@echo "  COPY  $@"
 	@cp $< $@
+
+# Rules.mk's link rule took its prerequisites before LIBS was set here.
+$(TARGET).img: $(DISPLAY_LIB)
+
+$(DISPLAY_LIB): $(DISPLAY_OBJS)
+	@echo "  AR    $@"
+	@rm -f $@
+	@$(AR) cr $@ $(DISPLAY_OBJS)
 
 # Every object may include ff.h (kernel.h does); also the .d files, which
 # Circle generates first, with the compiler.
@@ -122,3 +144,6 @@ app.bin: $(TARGET).img
 %.hpp: ;
 
 -include $(DEPS)
+ifeq ($(strip $(CHECK_DEPS)),1)
+-include $(DISPLAY_OBJS:.o=.d)
+endif

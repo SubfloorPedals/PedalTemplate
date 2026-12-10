@@ -25,6 +25,8 @@
 
 #include <doctest/doctest.h>
 
+#include <pedal/canvas.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -132,6 +134,28 @@ public:
         }
         return true;
     }
+};
+
+// Declares a display and draws the depth control's value.
+class DisplayEffect final : public TestEffect {
+public:
+    static constexpr pedal::Hardware kHardware{
+        .relay = TestEffect::kHardware.relay,
+        .footswitch = TestEffect::kHardware.footswitch,
+        .statusLed = {},
+        .controls = TestEffect::kHardware.controls,
+        .adc = {},
+        .display = pedal::DisplayConfig{},
+    };
+
+    void Render(pedal::Canvas& canvas, const ControlValues& controls) override {
+        ++renderCalls;
+        renderedDepth = controls.Value(kDepth);
+        canvas.Clear(pedal::kWhite);
+    }
+
+    int renderCalls = 0;
+    float renderedDepth = 0.0F;
 };
 
 struct Audio {
@@ -313,6 +337,7 @@ TEST_CASE("the registration carries the declarations and constructs the effect o
     static_assert(kRegistration.deviceId.Value() == kTestDeviceId);
     static_assert(kRegistration.name == pedal::kUnnamedEffect);
     static_assert(kRegistration.version == pedal::kUnversionedEffect);
+    static_assert(kRegistration.createDisplay == nullptr);  // no display declared
     REQUIRE(kRegistration.create != nullptr);
     pedal::EffectBase& first = kRegistration.create();
     pedal::EffectBase& second = kRegistration.create();
@@ -328,4 +353,43 @@ TEST_CASE("control values start at the declared defaults") {
     CHECK(controls.Value(3) == 0.0F);
     controls.Set(pedal::kMaxControls, kOther);  // ignored
     CHECK(controls.Value(pedal::kMaxControls) == 0.0F);
+}
+
+// Stands in for the framework's display library (framework/display/), which
+// the host tests do not build.
+class IDisplayService {};
+
+IDisplayService& pedal::CreateDisplayService() {
+    static IDisplayService service;
+    return service;
+}
+
+TEST_CASE("a declared display links the display service and renders after the start") {
+    constexpr pedal::EffectRegistration kRegistration =
+        pedal::MakeEffectRegistration<DisplayEffect>();
+    static_assert(kRegistration.createDisplay == &pedal::CreateDisplayService);
+
+    constexpr pedal::Size kSize{.width = 8, .height = 2};
+    std::array<std::uint8_t, pedal::MonoCanvas::BufferSize(kSize)> pixels{};
+    pedal::MonoCanvas canvas(pixels, kSize);
+
+    DisplayEffect effect;
+    effect.RenderFrame(canvas);  // not started: Render is not called
+    CHECK(effect.renderCalls == 0);
+    CHECK(canvas.Pixel({.x = 0, .y = 0}) == pedal::kBlack);
+
+    ControlValues controls;
+    controls.Set(DisplayEffect::kDepth, kDepthTurned);
+    REQUIRE(effect.Start(EffectContext{.controls = &controls}));
+    effect.RenderFrame(canvas);
+    CHECK(effect.renderCalls == 1);
+    CHECK(effect.renderedDepth == kDepthTurned);
+    CHECK(canvas.Pixel({.x = 7, .y = 1}) == pedal::kWhite);
+
+    // The default Render leaves the canvas alone.
+    TestEffect plain;
+    REQUIRE(plain.Start(EffectContext{.controls = &controls}));
+    canvas.Clear(pedal::kBlack);
+    plain.RenderFrame(canvas);
+    CHECK(canvas.Pixel({.x = 0, .y = 0}) == pedal::kBlack);
 }

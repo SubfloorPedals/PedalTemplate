@@ -57,8 +57,8 @@ bool IsAuxIn(CSoundController::TJack jack) {
 
 }  // namespace
 
-CDA7212SoundController::CDA7212SoundController(CI2CMaster* pI2CMaster, CTimer* pTimer)
-    : m_pI2CMaster(pI2CMaster), m_pTimer(pTimer) {}
+CDA7212SoundController::CDA7212SoundController(CI2CBus* pBus, CTimer* pTimer)
+    : m_pBus(pBus), m_pTimer(pTimer) {}
 
 boolean CDA7212SoundController::Probe() {
     if (!Wake()) {
@@ -231,7 +231,11 @@ bool CDA7212SoundController::Wake() {
 
 bool CDA7212SoundController::Write(da::Reg reg, std::uint8_t value) {
     const std::array<std::uint8_t, 2> frame{static_cast<std::uint8_t>(reg), value};
-    const int result = m_pI2CMaster->Write(da::kI2cAddress, frame.data(), frame.size());
+    int result = 0;
+    {
+        const CI2CBus::CGuard guard(*m_pBus);
+        result = m_pBus->Master()->Write(da::kI2cAddress, frame.data(), frame.size());
+    }
     if (result != static_cast<int>(frame.size())) {
         CLogger::Get()->Write(kFrom, LogError, "write 0x%02X = 0x%02X failed (%d)", RegNumber(reg),
                               value, result);
@@ -244,8 +248,14 @@ std::optional<std::uint8_t> CDA7212SoundController::Read(da::Reg reg) {
     // Datasheet figure 23, second form: address write, STOP, then a read.
     const auto address = static_cast<std::uint8_t>(reg);
     std::uint8_t value = 0;
-    if (m_pI2CMaster->Write(da::kI2cAddress, &address, 1) != 1 ||
-        m_pI2CMaster->Read(da::kI2cAddress, &value, 1) != 1) {
+    bool transferred = false;
+    {
+        const CI2CBus::CGuard guard(*m_pBus);
+        CI2CMaster* master = m_pBus->Master();
+        transferred = master->Write(da::kI2cAddress, &address, 1) == 1 &&
+                      master->Read(da::kI2cAddress, &value, 1) == 1;
+    }
+    if (!transferred) {
         CLogger::Get()->Write(kFrom, LogError, "read 0x%02X failed", RegNumber(reg));
         return std::nullopt;
     }

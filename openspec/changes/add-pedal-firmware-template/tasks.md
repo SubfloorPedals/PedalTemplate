@@ -243,13 +243,13 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 21. Display support
 
-- [ ] 21.1 Define the `Canvas` interface (size, format, clear, pixel, line, rect, text)
-- [ ] 21.2 Implement a 1-bit framebuffer canvas and an RGB565 canvas
-- [ ] 21.3 Wrap one Circle addon driver (SSD1306 on I2C) behind the display service
-- [ ] 21.4 Add the I2C bus mutex shared with the DA7212 controller
-- [ ] 21.5 Run the render loop on core 2 at the effect's rate, capped at 30 fps
-- [ ] 21.6 Implement framework status screens (update progress, fault)
-- [ ] 21.7 Compile the display service only when the effect declares a display
+- [x] 21.1 Define the `Canvas` interface (size, format, clear, pixel, line, rect, text)
+- [x] 21.2 Implement a 1-bit framebuffer canvas and an RGB565 canvas
+- [x] 21.3 Wrap one Circle addon driver (SSD1306 on I2C) behind the display service
+- [x] 21.4 Add the I2C bus mutex shared with the DA7212 controller
+- [x] 21.5 Run the render loop on core 2 at the effect's rate, capped at 30 fps
+- [x] 21.6 Implement framework status screens (update progress, fault)
+- [x] 21.7 Compile the display service only when the effect declares a display
 
 ## 22. Hardware verification
 

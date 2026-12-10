@@ -81,7 +81,7 @@ add_test(NAME pedal_tests COMMAND pedal_tests)
 # --- negative compile tests -------------------------------------------------
 
 # PEDAL_REGISTER_EFFECT must fail the build for each broken rule (tasks 15.3,
-# 15.5, 15.7). Each case is a target outside `all`; its ctest test builds it
+# 15.5, 15.7, 21.7). Each case is a target outside `all`; its ctest test builds it
 # and passes when the output carries the expected message, so the cases run
 # again on every `make test`, against the current headers. The control case
 # must build.
@@ -122,6 +122,10 @@ pedal_compile_case(pin_used_twice PEDAL_CASE_PIN_USED_TWICE "a GPIO is used twic
 pedal_compile_case(codec_zero_pin PEDAL_CASE_CODEC_ZERO_PIN "a GPIO the Codec Zero uses")
 pedal_compile_case(relay_range PEDAL_CASE_RELAY_RANGE "the relay must be on BCM GPIO 9 to 27")
 pedal_compile_case(spi0_overlap PEDAL_CASE_SPI0_OVERLAP "a GPIO of SPI0")
+pedal_compile_case(display_without_driver PEDAL_CASE_DISPLAY_WITHOUT_DRIVER
+    "the framework has no driver for this display")
+pedal_compile_case(display_needs_service PEDAL_CASE_DISPLAY_NEEDS_SERVICE
+    "undefined reference to .pedal::CreateDisplayService|CreateDisplayService[^\n]*, referenced from")
 
 # --- host tools -------------------------------------------------------------
 

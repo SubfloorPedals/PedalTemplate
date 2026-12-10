@@ -25,6 +25,7 @@
 #include <pedal/bypass.h>
 #include <pedal/control_settings.h>
 #include <pedal/device_id.h>
+#include <pedal/display_status.h>
 #include <pedal/effect_registration.h>
 #include <pedal/effect_settings.h>
 #include <pedal/firmware_version.h>
@@ -123,8 +124,8 @@ CKernel::CKernel()
       m_Settings(m_SettingsVolume),
       m_LogWriter(m_RamLog),
       m_BootState(m_SdCard),
-      m_I2CMaster(kCodecI2cBus),
-      m_Codec(&m_I2CMaster, &m_Timer),
+      m_I2CBus(kCodecI2cBus, pedal::UsesI2cDisplay(*pedal::kRegisteredEffect.hardware)),
+      m_Codec(&m_I2CBus, &m_Timer),
       m_Controls(&m_Interrupt, *pedal::kRegisteredEffect.hardware, m_ControlValues),
       m_UsbLink(&m_Interrupt, pedal::kRegisteredEffect.name) {
     s_UpdateSession.emplace(m_SlotWriter, m_BootState, m_SdCard.Policy());
@@ -302,7 +303,34 @@ bool CKernel::InitEffect() {
         m_Logger.Write(kFrom, LogError, "effect: Init failed");
         return false;
     }
+    if (m_pDisplay != nullptr) {
+        m_pDisplay->ShowEffect(*m_pEffect);
+    }
     return true;
+}
+
+StepResult CKernel::StartDisplay() {
+    // Set only when the effect declares a display (task 21.7).
+    const pedal::EffectRegistration& registration = pedal::kRegisteredEffect;
+    if (registration.createDisplay == nullptr || !registration.hardware->display.has_value()) {
+        return StepResult::NotNeeded;
+    }
+    const pedal::DisplayConfig& config = *registration.hardware->display;
+    if (!m_I2CBus.Initialize()) {
+        m_Logger.Write(kFrom, LogError, "display: I2C %u not available", kCodecI2cBus);
+        return StepResult::Failed;
+    }
+    IDisplayService& display = registration.createDisplay();
+    if (!display.Start({.pI2CBus = &m_I2CBus, .pCores = &m_Cores, .pConfig = &config})) {
+        m_Logger.Write(kFrom, LogError, "display: no response at I2C address 0x%02X",
+                       static_cast<unsigned>(config.i2cAddress));
+        return StepResult::Failed;
+    }
+    m_pDisplay = &display;
+    m_Logger.Write(kFrom, LogNotice, "display: %ux%u at up to %u fps",
+                   static_cast<unsigned>(config.width), static_cast<unsigned>(config.height),
+                   static_cast<unsigned>(config.maxFps));
+    return StepResult::Done;
 }
 
 StepResult CKernel::StartControls() {
@@ -333,7 +361,7 @@ void CKernel::PollControls(std::chrono::milliseconds now) {
 }
 
 bool CKernel::StartCodec() {
-    if (!m_I2CMaster.Initialize()) {
+    if (!m_I2CBus.Initialize()) {
         m_Logger.Write(kFrom, LogError, "I2C %u not available", kCodecI2cBus);
         return false;
     }
@@ -430,9 +458,12 @@ void CKernel::PollBypass(std::chrono::milliseconds now) {
             break;
     }
 
-    m_StatusLed.Set(pedal::StatusLedOn(
-        pedal::SelectIndication(m_Bypass.Updating(), m_Bypass.AudioFault(), m_Bypass.Engaging()),
-        now));
+    const pedal::StatusIndication indication =
+        pedal::SelectIndication(m_Bypass.Updating(), m_Bypass.AudioFault(), m_Bypass.Engaging());
+    m_StatusLed.Set(pedal::StatusLedOn(indication, now));
+    if (m_pDisplay != nullptr) {
+        m_pDisplay->ShowStatus(pedal::SelectDisplayStatus(indication, Session().Progress()));
+    }
 }
 
 void CKernel::WaitForBypass() {
@@ -739,8 +770,7 @@ StepResult CKernel::RunStep(StartupStep step, Capabilities available) {
             m_Watchdog.StartForStartup();
             return StepResult::Done;
         case StartupStep::Display:
-            // pedal::Hardware has no display yet (task group 21).
-            return StepResult::NotNeeded;
+            return StartDisplay();
         case StartupStep::Storage:
             return StartStorage() ? StepResult::Done : StepResult::Failed;
         case StartupStep::SettingsLoad:

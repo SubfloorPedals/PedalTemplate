@@ -21,7 +21,8 @@
 // Negative compile tests of PEDAL_REGISTER_EFFECT (tasks 15.3, 15.5, 15.7),
 // built by ctest (tests/CMakeLists.txt): each PEDAL_CASE_* define breaks one
 // rule, and the test passes when the build fails with that rule's message.
-// Without a define the source builds: the control case.
+// Without a define the source builds: the control case, which declares no
+// display and so links without the framework's display library.
 
 #include <pedal/effect_registration.h>
 
@@ -49,6 +50,12 @@ constexpr pedal::Hardware Declaration() {
 #elif defined(PEDAL_CASE_SPI0_OVERLAP)
     hardware.adc = pedal::Mcp3008Bus{};
     hardware.statusLed = pedal::kSpi0Mosi;
+#elif defined(PEDAL_CASE_DISPLAY_WITHOUT_DRIVER)
+    hardware.display = pedal::DisplayConfig{};
+    hardware.display->height = 48;  // the SSD1306 driver takes 32 or 64 rows
+#elif defined(PEDAL_CASE_DISPLAY_NEEDS_SERVICE)
+    // Links only with the framework's display library (task 21.7).
+    hardware.display = pedal::DisplayConfig{};
 #endif
     return hardware;
 }

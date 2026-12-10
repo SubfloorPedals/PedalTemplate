@@ -25,6 +25,7 @@
 namespace {
 
 constexpr unsigned kAudioCore = 1;
+constexpr unsigned kRenderCore = 2;
 
 }  // namespace
 
@@ -33,12 +34,20 @@ CPedalCores::CPedalCores(CMemorySystem* pMemorySystem) : CMultiCoreSupport(pMemo
 void CPedalCores::Run(unsigned nCore) {
     if (nCore == kAudioCore) {
         RunAudioCore();
+    } else if (nCore == kRenderCore) {
+        RunRenderCore();
     }
-    // Cores 2 and 3 have nothing to do yet; returning halts them.
+    // Core 3 has nothing to do yet; returning halts it.
 }
 
 void CPedalCores::StartAudio(IAudioLoop& loop) {
     m_pAudioLoop.store(&loop, std::memory_order_release);
+    DataSyncBarrier();
+    SendEvent();
+}
+
+void CPedalCores::StartRender(IRenderLoop& loop) {
+    m_pRenderLoop.store(&loop, std::memory_order_release);
     DataSyncBarrier();
     SendEvent();
 }
@@ -55,5 +64,15 @@ void CPedalCores::RunAudioCore() {
     for (;;) {
         loop->ProcessBlock();
         m_AudioBlocks.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void CPedalCores::RunRenderCore() {
+    IRenderLoop* loop = nullptr;
+    while ((loop = m_pRenderLoop.load(std::memory_order_acquire)) == nullptr) {
+        WaitForEvent();
+    }
+    for (;;) {
+        loop->RenderNext();
     }
 }

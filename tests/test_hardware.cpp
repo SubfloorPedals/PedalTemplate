@@ -82,7 +82,10 @@ constexpr Hardware Minimal() {
 
 constexpr DisplayConfig Display(DisplayBus bus, std::optional<Gpio> chipSelect,
                                 std::uint8_t maxFps = pedal::kMaxDisplayFps) {
-    return DisplayConfig{.bus = bus,
+    return DisplayConfig{.model = pedal::DisplayModel::Ssd1306,
+                         .width = pedal::kSsd1306Width,
+                         .height = pedal::kSsd1306Height,
+                         .bus = bus,
                          .i2cAddress = pedal::kDefaultDisplayI2cAddress,
                          .chipSelect = chipSelect,
                          .dataCommand = {},
@@ -292,6 +295,49 @@ TEST_CASE("chip selects, display settings and the header's range") {
     }();
     static_assert(Is(ValidateHardware(kPinAboveHeader), HardwareError::PinOutOfRange,
                      kAboveHeader.number, PinUse{}, User(PinUser::StatusLed)));
+}
+
+TEST_CASE("the framework drives an SSD1306 on I2C at 128x64 or 128x32") {
+    constexpr DisplayConfig kDefault{};
+    static_assert(pedal::DisplayDriverAvailable(kDefault));
+
+    constexpr DisplayConfig kHalfHeight = [] {
+        DisplayConfig display;
+        display.height = pedal::kSsd1306Height / 2;
+        return display;
+    }();
+    static_assert(pedal::DisplayDriverAvailable(kHalfHeight));
+
+    constexpr DisplayConfig kOddHeight = [] {
+        DisplayConfig display;
+        display.height = pedal::kSsd1306Height - 1;
+        return display;
+    }();
+    static_assert(!pedal::DisplayDriverAvailable(kOddHeight));
+
+    constexpr DisplayConfig kWide = [] {
+        DisplayConfig display;
+        display.width = pedal::kSsd1306Width * 2;
+        return display;
+    }();
+    static_assert(!pedal::DisplayDriverAvailable(kWide));
+
+    static_assert(!pedal::DisplayDriverAvailable(Display(DisplayBus::Spi, pedal::kSpi0Ce1)));
+
+    // Only an I2C display shares the codec's bus (and switches it to fast mode).
+    static_assert(!pedal::UsesI2cDisplay(Minimal()));
+    constexpr Hardware kI2cDisplay = [] {
+        Hardware hardware = Minimal();
+        hardware.display = DisplayConfig{};
+        return hardware;
+    }();
+    static_assert(pedal::UsesI2cDisplay(kI2cDisplay));
+    constexpr Hardware kSpiDisplay = [] {
+        Hardware hardware = Minimal();
+        hardware.display = Display(DisplayBus::Spi, pedal::kSpi0Ce1);
+        return hardware;
+    }();
+    static_assert(!pedal::UsesI2cDisplay(kSpiDisplay));
 }
 
 TEST_CASE("controls need an id, a fitting binding and a valid range") {
