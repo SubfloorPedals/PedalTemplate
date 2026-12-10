@@ -6,7 +6,7 @@
 - `core/include/pedal/da7212.h`: register map, reset signature and PLL divider calculation, host-tested against the datasheet's Table 36.
 - `docs/dev/codec-zero.md`: hardware facts, the register sequence, how to run the spike and an empty results table.
 
-None of it has run on hardware. The register sequence comes from the DA7212 datasheet. Raspberry Pi's Linux support runs the board with the codec as I2S clock master, which contradicts the template design's first assumption (Pi as master). The framework's `CDA7212SoundController` (template task group 14) is built only after this change settles the sequence.
+None of it has run on hardware. The register sequence comes from the DA7212 datasheet. The template change's system tests on hardware (its former task group 22) are also tracked here, as task groups 7–13; the logic they exercise (bypass sequence, watchdog, boot-state record, update session, settings envelope, presets, pot filtering) is host-tested in the template change. Raspberry Pi's Linux support runs the board with the codec as I2S clock master, which contradicts the template design's first assumption (Pi as master). The framework's `CDA7212SoundController` (template task group 14) is built only after this change settles the sequence.
 
 ## Goals / Non-Goals
 
@@ -14,6 +14,7 @@ None of it has run on hardware. The register sequence comes from the DA7212 data
 - Run the spike on a Pi Zero 2 WH with a Codec Zero in both clock modes and check the results against `specs/hardware-tests/spec.md`.
 - Fix the spike and `da7212.h` where a run shows a step fails.
 - Record the final sequence, clock mode and findings in `docs/dev/codec-zero.md`.
+- Run the system tests on the assembled pedal and record them in `docs/dev/hardware-tests.md` (`specs/hardware-tests/spec.md`, requirements from "Bypass without power and during boot" on).
 
 **Non-Goals:**
 - Writing the framework's sound controller, volume, mute or click suppression.
@@ -59,6 +60,34 @@ The spec asks for observable results (tone heard or measured, passthrough at abo
 
 Wrong register values are corrected in `core/include/pedal/da7212.h`, with `tests/test_da7212.cpp` updated in the same step, not only in the spike. The framework's controller reuses the header, so the verified values carry over without copying.
 
+### D6. System tests follow the codec bring-up
+
+The template's former task group 22 moved here as task groups 7–13. They run on the assembled pedal with `build/pedal.img`, so they start only after task group 6 has settled the clock mode and corrected the sound controller: an audio test before that would mix codec faults with framework faults.
+
+```mermaid
+flowchart TB
+    CB[codec bring-up, groups 1-6] --> SET[assemble pedal, flash image, group 7]
+    SET --> BY[true bypass, group 8]
+    BY --> AU[latency, endurance, presets, group 9]
+    AU --> WD[watchdog with hang trigger, group 10]
+    WD --> PL[power-loss campaign, group 11]
+    PL --> RB[rollback and slot fallback, group 12]
+    RB --> CT[pot stability and results, group 13]
+```
+
+Bypass comes first because it needs no working firmware and protects the signal in every later test. The destructive tests (power cuts, corrupted slots) come last, on spare SD cards.
+
+### D7. Power-cut jig driven from the host
+
+A relay or logic-level MOSFET switches the pedal's 5 V supply under control of a host script in `tools/`. Each run starts the operation over the USB link (`update.*` for the image write and the boot-state switch, `settings.put` for a save), cuts power after a random delay inside the window the operation takes, restores power, and after the boot checks the outcome with `info` (running slot, firmware version) and `settings.get`. Results go into `docs/dev/hardware-tests.md` with the run count and every failure.
+
+- *Alternative: pull the plug by hand.* Rejected: 50 runs per write path need repeatable, random cut points and a recorded outcome per run.
+- The window for the boot-state switch is short (a few sector writes), so its random delay is spread over the reboot the update ends with, and the run counts as valid only if the cut lands before the new slot reports.
+
+### D8. Hang trigger only in test builds
+
+The watchdog test needs a way to stop core 1 on demand. It is a debug command that exists only in a test build of the firmware and is absent from the default `make app`, checked at build or host-test level, so a shipped pedal cannot be hung over USB. A firmware that never confirms its trial (task 12.1) is likewise a test build, not a runtime switch.
+
 ## Risks / Trade-offs
 
 - [Spike is throwaway code] → Only the header and the documented sequence carry over; the spike is not lint-checked with clang-tidy (no Circle compile database) and is not reused.
@@ -66,6 +95,8 @@ Wrong register values are corrected in `core/include/pedal/da7212.h`, with `test
 - [The datasheet's register defaults may differ from the silicon on the board] → A signature mismatch is logged but does not stop the run (spec: Signature mismatch); the observed defaults are recorded.
 - [Charge pump or headphone amplifier start-up clicks] → Out of scope here; the gain ramp bits are set, and click suppression belongs to the template's true-bypass work.
 - [No equipment for pi-master verification] → The spec requires at least one working mode; a pi-master result of "not tested" is recorded as such.
+- [Power cuts wear out or corrupt SD cards beyond what the firmware can handle] → Spare cards; a card that fails outside the sectors being written is recorded as a card failure, not a firmware failure, and the run is repeated on a fresh card.
+- [A failed system test needs a framework fix] → The fix goes into the code it concerns, with host tests where the logic is in `core/`, and the test is rerun; the change is complete only when every system test passes.
 
 ## Trade-offs
 
@@ -83,11 +114,14 @@ Wrong register values are corrected in `core/include/pedal/da7212.h`, with `test
 ## Migration Plan
 
 1. Remove tasks 2.4–2.7 from `add-pedal-firmware-template`, note the move under its task group 2, and make its task 14.1 and design D7 refer to this change.
-2. Run the hardware tests in the order of D2 and record results as they come in.
-3. When the spec's requirements are met, archive this change; template task group 14 can start.
+2. Run the codec bring-up in the order of D2 and record results as they come in; template task group 14 is then rechecked (task 6.4).
+3. Remove task group 22 from `add-pedal-firmware-template` and add it here as task groups 7–13.
+4. Run the system tests in the order of D6.
+5. When the spec's requirements are met, archive this change.
 
 Rollback: none needed; the change touches only the spike, the shared header and documentation.
 
 ## Open Questions
 
 - Which equipment is available for the runs (scope, USB-to-UART adapter, HDMI display)? This decides whether results are by ear or measured, and whether the log comes over UART or HDMI.
+- Relay or MOSFET for the power-cut jig, and which host interface switches it (USB relay board, a GPIO of a second board).

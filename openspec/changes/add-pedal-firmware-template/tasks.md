@@ -253,25 +253,12 @@ Running the spike on hardware (clock lock at 48 kHz, passthrough, test tone, rec
 
 ## 22. Hardware verification
 
-- [ ] 22.1 Verify bypass with the pedal unpowered (input connected to output)
-- [ ] 22.2 Verify the relay stays off during GPU firmware and bootloader stages
-- [ ] 22.3 Measure round-trip audio latency at 64 frames and record it
-- [ ] 22.4 Run audio for 30 minutes while polling settings over USB; confirm zero dropouts
-- [ ] 22.5 Verify a hang (debug command that stops core 1) drops the relay to bypass within about 2 s
-- [ ] 22.6 Build a power-cut jig (relay or MOSFET on the 5 V supply, controlled by a host script)
-- [ ] 22.7 Cut power at random points during image write over 50 runs; confirm the old slot always boots
-- [ ] 22.8 Cut power at random points during the boot-state switch over 50 runs; confirm a verified slot always boots
-- [ ] 22.9 Cut power during settings saves over 50 runs; confirm settings load from one of the two files
-- [ ] 22.10 Flash a firmware that never confirms; confirm rollback to the previous slot after 3 attempts
-- [ ] 22.11 Corrupt `app.bin` in the active slot by hand; confirm fallback to the other slot
-- [ ] 22.12 Corrupt both slots; confirm the bootloader halts, reports on the UART and the relay stays in bypass
-- [ ] 22.13 Verify potentiometer values stay stable with the knobs untouched for 10 minutes
-- [ ] 22.14 Select presets over USB during playback; confirm no dropouts and correct pickup behavior on pots
+The system tests on hardware (bypass without power, latency, endurance, watchdog, power-cut campaign, rollback and fallback, pot stability, preset selection during playback) moved to the change `hardware-tests`, task groups 7–13.
 
 ## 23. Documentation
 
-- [ ] 23.1 Write `README.md`: hardware list, wiring (input buffer, relay driver, footswitch, LED, MCP3008), build, flash, update
-- [ ] 23.2 Write `docs/dev/effect-authoring.md`: creating an effect, settings struct, `kHardware` pin assignment and its build-time checks, controls, display, how presets use the settings type
-- [ ] 23.3 Write `docs/dev/usb-protocol.md`: framing, message types (including presets and the `hello` message), device ID layout, payloads, error codes
-- [ ] 23.4 Update `CLAUDE.md` with build, flash and test commands
-- [ ] 23.5 Document licensing for effect authors (template sources Apache-2.0; distributed firmware binaries link Circle and fall under GPL-3.0) and the USB VID/PID allocation note
+- [x] 23.1 Write `README.md`: hardware list, wiring (input buffer, relay driver, footswitch, LED, MCP3008), build, flash, update
+- [x] 23.2 Write `docs/dev/effect-authoring.md`: creating an effect, settings struct, `kHardware` pin assignment and its build-time checks, controls, display, how presets use the settings type
+- [x] 23.3 Write `docs/dev/usb-protocol.md`: framing, message types (including presets and the `hello` message), device ID layout, payloads, error codes
+- [x] 23.4 Update `CLAUDE.md` with build, flash and test commands
+- [x] 23.5 Document licensing for effect authors (template sources Apache-2.0; distributed firmware binaries link Circle and fall under GPL-3.0) and the USB VID/PID allocation note

@@ -10,7 +10,28 @@ Authoritative inputs:
 - [docs/dev/requirements.md](docs/dev/requirements.md): firmware requirements (source of truth for design decisions).
 - [docs/dev/knowledge_collection.md](docs/dev/knowledge_collection.md): reference links (Circle, Glaze, Codec Zero docs).
 
+User and author documentation (keep in step with the code):
+- [README.md](README.md): hardware list, wiring, build, flash, update.
+- [docs/dev/effect-authoring.md](docs/dev/effect-authoring.md): writing an effect (settings, `kHardware` and its checks, controls, display, presets).
+- [docs/dev/usb-protocol.md](docs/dev/usb-protocol.md): USB link framing, message types and payloads, device ID, error codes. Update it with every change to `core/include/pedal/link.h`.
+- [docs/dev/licensing.md](docs/dev/licensing.md): Apache-2.0 sources vs. GPL-3.0 firmware binaries, USB VID/PID for shipped pedals.
+
 ## Build and test
+
+Common commands:
+
+```sh
+make lint test                          # before every commit: format, clang-tidy, host tests
+make coverage                           # host tests, fails below 80 % line coverage of core/
+make app EFFECT=passthrough             # build/app/passthrough/app.bin
+make image EFFECT=passthrough           # build/pedal.img (bootloader + app in both slots)
+sudo dd if=build/pedal.img of=/dev/rdiskN bs=4m              # flash (macOS; check N with diskutil list)
+tools/pedal_link.py <port> info                              # talk to the pedal over USB
+tools/pedal_link.py <port> update build/app/passthrough/app.bin 1.0.1   # firmware update
+tools/pedal_link.py --self-test                              # bench tool framing check, offline
+```
+
+Details:
 
 - `make test`: host unit tests (CMake + doctest, sources in `tests/`, code under test in `core/`). Build tree `build/host`.
 - `make coverage`: host tests with line coverage of `core/`, fails below 80 % (`tools/coverage-check.sh`, gcov or `llvm-cov gcov`).
@@ -25,6 +46,11 @@ Authoritative inputs:
 - `make lint`: clang-format check plus clang-tidy (`cppcoreguidelines-*`, `modernize-*`, warnings as errors) using `build/host/compile_commands.json`; `make format` reformats. Tools come from `PATH` or Homebrew LLVM.
 - `make test` builds with ASan + UBSan and also runs the negative compile tests (`tests/compile_fail/`, ctest cases that must fail to build with a given message). Run `make lint test` before committing.
 - Top-level Makefile must stay compatible with GNU make 3.81 (macOS default).
+
+## Documentation rules
+
+- Diagrams in Markdown (docs, README, OpenSpec artifacts) are Mermaid, never ASCII art.
+- Every Mermaid diagram is vertical: flowcharts use `flowchart TB` (or `TD`), never `LR`/`RL`; sequence and state diagrams keep their top-down default.
 
 ## Coding rules
 

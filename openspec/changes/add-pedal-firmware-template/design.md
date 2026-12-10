@@ -321,7 +321,7 @@ public:
     virtual bool Init(const Settings&, const EffectContext&) { return true; }  // core 0, may allocate
     virtual void OnSettings(const Settings&) noexcept {}              // core 1, block boundary
     virtual void Process(AudioBlock&, const ControlValues&) noexcept = 0;  // core 1
-    virtual void Render(Canvas&) {}                                    // core 2
+    virtual void Render(Canvas&, const ControlValues&) {}              // core 2, after Init
     virtual bool Migrate(unsigned fromSchema, std::string& effectJson) { return fromSchema == Settings::schema; }
 };
 
@@ -548,7 +548,7 @@ Implemented (task group 19):
 
 - [No Circle DA7212 driver; clock setup unknown] → Spike task first: bring up the DA7212 with passthrough and a test tone before building other features on it, and record the register sequence and clock roles.
 - [`app.bin` grows past the 4 MiB limit with circle-stdlib and Glaze] → Check the size in the build (fail above the limit). `KERNEL_MAX_SIZE` can be raised in whole MiB (Circle needs a multiple of 16 KiB), but the bootloader's load buffer and the update size check must use the same value, so it is defined once in a shared header.
-- [SD card corrupts data on power loss beyond the sector being written] → Copies 4 MiB apart, partitions 4 MiB-aligned, and documentation recommending industrial or power-loss-protected cards. A power-cut test jig is part of verification.
+- [SD card corrupts data on power loss beyond the sector being written] → Copies 4 MiB apart, partitions 4 MiB-aligned, and documentation recommending industrial or power-loss-protected cards. A power-cut test jig and a 50-run campaign per write path are part of the change `hardware-tests`.
 - [Bootloader and app need different Circle builds] → `EnableChainBoot` refuses multi-core, and `ARM_ALLOW_MULTI_CORE` is a compile-time setting of the shared Circle library, but the app uses cores 1 and 2. Resolved with two circle-stdlib trees: `make circle-stdlib-boot` copies the submodule's tracked files to `build/circle-stdlib-boot` and configures that copy single-core, with the same compiler and `KERNEL_MAX_SIZE`. `external/circle-stdlib` remains the app's tree; the app build enables multi-core there with configure `-o ARM_ALLOW_MULTI_CORE`. The copy is made again when the submodule revision changes. It costs a second circle-stdlib build of a few minutes, and `make clean` keeps it. `bootloader/kernel.cpp` fails to compile if multi-core is ever enabled in its tree.
 - [Watchdog keeps running across the chainload, so a slow app startup trips it] → Trial timeout is 15 s (the hardware maximum). The framework services the watchdog early in startup. Startup time is measured in tests.
 - [Rolled-back firmware meets settings written by newer firmware] → Tolerant parsing (unknown keys ignored, missing keys default) and no saves under a new schema version while a trial is pending.
@@ -568,7 +568,7 @@ There is no existing firmware, so nothing needs migrating. Rollout order:
 4. Bootloader.
 5. Framework.
 6. USB and update.
-7. Power-loss test campaign.
+7. Power-loss test campaign and the other system tests on hardware (change `hardware-tests`).
 
 **Field rollback:** automatic through trial boots. Manual rollback: reflash the card image.
 

@@ -58,3 +58,77 @@ The verified register sequence, the chosen clock mode, the results of every test
 #### Scenario: Register constants corrected
 - **WHEN** a run shows that a value in `core/include/pedal/da7212.h` is wrong
 - **THEN** the header and `tests/test_da7212.cpp` are corrected together and `make lint test` passes
+
+### Requirement: Bypass without power and during boot
+The assembled pedal SHALL connect its input to its output whenever the firmware does not hold the relay energized: with no power, and while the GPU firmware and the bootloader run.
+
+#### Scenario: Unpowered pedal
+- **WHEN** a signal is fed to the input jack of the unpowered pedal
+- **THEN** the signal is heard or measured at the output jack
+
+#### Scenario: Boot stages
+- **WHEN** the pedal is powered on and runs the GPU firmware and the bootloader
+- **THEN** the relay stays off until the app engages it, observed on the relay coil or by the signal staying in bypass
+
+### Requirement: Audio latency and endurance
+The round-trip audio latency at 64 frames per block SHALL be measured and recorded, and the audio path SHALL run without dropouts under USB traffic and preset changes.
+
+#### Scenario: Latency recorded
+- **WHEN** an impulse or square wave is fed to the input with the effect engaged
+- **THEN** the delay between input and output is measured with a scope or a loopback recording and recorded in `docs/dev/hardware-tests.md`
+
+#### Scenario: Endurance under USB polling
+- **WHEN** audio runs for 30 minutes while a host script polls `settings.get` over the USB link
+- **THEN** the log read with `log.get` reports no dropouts and no dropout is heard
+
+#### Scenario: Preset selection during playback
+- **WHEN** presets are selected over the USB link while audio plays
+- **THEN** no dropout is heard, and each potentiometer keeps the preset's value until its knob is moved past it (pickup)
+
+### Requirement: Watchdog drops to bypass on a hang
+A hang of the audio core SHALL put the pedal into bypass within about the watchdog timeout (`kWatchdogSeconds`, 2 s). The hang trigger used for the test SHALL exist only in test builds.
+
+#### Scenario: Core 1 stops
+- **WHEN** the test-only hang trigger stops core 1 while the effect is engaged
+- **THEN** the relay drops to bypass within about 2 s
+
+#### Scenario: Release build
+- **WHEN** the passthrough effect is built with `make app`
+- **THEN** the hang trigger is not part of the binary
+
+### Requirement: Power-loss robustness
+A power cut at any point of a write to the SD card SHALL leave the pedal bootable with usable settings, shown over 50 runs per write path with power cut at random points by a jig.
+
+#### Scenario: Power cut during the image write
+- **WHEN** power is cut at a random point while an update writes the inactive slot, in each of 50 runs
+- **THEN** the pedal boots the old slot every time
+
+#### Scenario: Power cut during the boot-state switch
+- **WHEN** power is cut at a random point while the boot state is switched, in each of 50 runs
+- **THEN** the pedal boots a slot whose image passes verification every time
+
+#### Scenario: Power cut during a settings save
+- **WHEN** power is cut while settings are saved, in each of 50 runs
+- **THEN** the settings load from one of the two settings files every time
+
+### Requirement: Rollback and slot fallback
+The bootloader and the trial confirmation SHALL return to a working slot when the selected one does not confirm or does not verify, and SHALL halt in bypass when no slot verifies.
+
+#### Scenario: Firmware never confirms
+- **WHEN** a firmware that never confirms its trial is installed through an update
+- **THEN** after 3 trial attempts the pedal boots the previous slot
+
+#### Scenario: Active slot corrupted
+- **WHEN** `app.bin` in the active slot is corrupted by hand
+- **THEN** the bootloader falls back to the other slot
+
+#### Scenario: Both slots corrupted
+- **WHEN** `app.bin` is corrupted in both slots
+- **THEN** the bootloader halts, reports on the UART and the relay stays in bypass
+
+### Requirement: Stable potentiometer readings
+Potentiometer values SHALL stay stable while the knobs are not touched.
+
+#### Scenario: Knobs untouched
+- **WHEN** the pedal runs for 10 minutes with no knob touched
+- **THEN** no potentiometer value in `framework.controls` of `settings.get` changes and no change is heard in the effect
